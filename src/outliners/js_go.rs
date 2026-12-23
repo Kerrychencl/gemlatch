@@ -124,8 +124,7 @@ fn find_type_alias_equals_pos(lines: &[&str], start_idx: usize) -> Option<LineCo
 
 fn find_type_alias_end(lines: &[&str], start_idx: usize) -> usize {
     static CONT_RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^[ \t]+(?:[|&?:]|[A-Za-z0-9_]+\s*\?*:)")
-            .expect("ts type continuation regex")
+        Regex::new(r"^[ \t]+(?:[|&?:]|[A-Za-z0-9_]+\s*\?*:)").expect("ts type continuation regex")
     });
     let eq_pos = find_type_alias_equals_pos(lines, start_idx);
     let eq_line_idx = eq_pos.as_ref().map_or(start_idx, |pos| pos.line_idx);
@@ -358,8 +357,7 @@ fn is_orphan_jsdoc_line(trimmed: &str) -> bool {
 fn is_control_keyword(name: &str) -> bool {
     matches!(
         name,
-        "if"
-            | "for"
+        "if" | "for"
             | "while"
             | "switch"
             | "catch"
@@ -556,9 +554,7 @@ pub(crate) fn extract_ts_js(lines: &[&str]) -> Vec<OutlineEntry> {
                 matched_top = true;
             }
 
-            if !matched_top
-                && let Some((name, eq_col)) = find_const_assign_eq(line)
-            {
+            if !matched_top && let Some((name, eq_col)) = find_const_assign_eq(line) {
                 let mut rhs_line_idx = i;
                 let mut rhs_col = eq_col + 1;
                 let line_bytes = line.as_bytes();
@@ -606,9 +602,7 @@ pub(crate) fn extract_ts_js(lines: &[&str]) -> Vec<OutlineEntry> {
                 }
             }
 
-            if !matched_top
-                && let Some(prefix_match) = EXPORT_DEFAULT_PREFIX_RE.find(line)
-            {
+            if !matched_top && let Some(prefix_match) = EXPORT_DEFAULT_PREFIX_RE.find(line) {
                 let rest_col = prefix_match.end();
                 let rest = &line[rest_col..];
                 if ANON_FN_RE.is_match(rest) {
@@ -689,9 +683,7 @@ pub(crate) fn extract_ts_js(lines: &[&str]) -> Vec<OutlineEntry> {
                 }
             }
 
-            if !matched_top
-                && let Some(caps) = TEST_SUITE_RE.captures(line)
-            {
+            if !matched_top && let Some(caps) = TEST_SUITE_RE.captures(line) {
                 let end_line = find_paren_call_end(lines, i);
                 symbols.push(OutlineEntry {
                     kind: "suite".to_owned(),
@@ -761,9 +753,7 @@ pub(crate) fn extract_ts_js(lines: &[&str]) -> Vec<OutlineEntry> {
                     detail: None,
                 });
             }
-        } else if !matched_top
-            && let Some(caps) = TEST_CASE_RE.captures(line)
-        {
+        } else if !matched_top && let Some(caps) = TEST_CASE_RE.captures(line) {
             let end_line = find_paren_call_end(lines, i);
             symbols.push(OutlineEntry {
                 kind: "test".to_owned(),

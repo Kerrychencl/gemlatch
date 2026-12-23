@@ -36,8 +36,14 @@ struct FExprFrame {
 }
 
 enum PyLexFrame {
-    String { quote: PyQuote, is_fstring: bool },
-    Expr { brace_depth: usize, paren_depth: usize },
+    String {
+        quote: PyQuote,
+        is_fstring: bool,
+    },
+    Expr {
+        brace_depth: usize,
+        paren_depth: usize,
+    },
 }
 
 struct ParsedDecorator {
@@ -141,7 +147,11 @@ fn is_python_pep695_type_alias(lines: &[&str], start_idx: usize) -> Option<Strin
                 if bracket == 0 {
                     let tail_end = (lines.len() - 1).min(ln + 2);
                     for (a, &tail_line) in lines.iter().enumerate().take(tail_end + 1).skip(ln) {
-                        let tail = if a == ln { &tail_line[c + 1..] } else { tail_line };
+                        let tail = if a == ln {
+                            &tail_line[c + 1..]
+                        } else {
+                            tail_line
+                        };
                         let stripped = tail.split('#').next().unwrap_or(tail).trim_start();
                         if stripped.is_empty() {
                             continue;
@@ -273,8 +283,10 @@ fn match_python_string_start(bytes: &[u8], pos: usize) -> Option<(usize, PyQuote
         let b1 = bytes.get(pos + 1).copied();
         let b2 = bytes.get(pos + 2).copied();
         let p2 = b1.map(|second| [ch.to_ascii_lowercase(), second.to_ascii_lowercase()]);
-        if matches!(p2, Some([b'r', b'f'] | [b'f', b'r'] | [b'r', b'b'] | [b'b', b'r']))
-            && matches!(b2, Some(b'\'' | b'"'))
+        if matches!(
+            p2,
+            Some([b'r', b'f'] | [b'f', b'r'] | [b'r', b'b'] | [b'b', b'r'])
+        ) && matches!(b2, Some(b'\'' | b'"'))
         {
             (pos + 2, matches!(p2, Some([b'r', b'f'] | [b'f', b'r'])))
         } else if matches!(ch.to_ascii_lowercase(), b'r' | b'u' | b'b' | b'f')
@@ -600,8 +612,7 @@ fn parse_python_decorators(raw_block: &str) -> Vec<ParsedDecorator> {
         }
         let name_start = i;
         while i < bytes.len()
-            && (bytes[i].is_ascii_alphanumeric()
-                || matches!(bytes[i], b'_' | b'.' | b' ' | b'\t'))
+            && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'.' | b' ' | b'\t'))
         {
             i += 1;
         }
@@ -694,9 +705,9 @@ fn is_route_verb(verb: &str) -> bool {
 
 fn is_non_route_receiver(receiver: &str) -> bool {
     receiver == "cache"
-        || receiver.split('.').any(|seg| {
-            matches!(seg, "mock" | "mocker" | "responses" | "respx" | "httpretty")
-        })
+        || receiver
+            .split('.')
+            .any(|seg| matches!(seg, "mock" | "mocker" | "responses" | "respx" | "httpretty"))
 }
 
 fn extract_python_decorator_detail(

@@ -523,8 +523,7 @@ fn is_js_script_type(type_attr: Option<&str>) -> bool {
         .to_ascii_lowercase();
     matches!(
         mime.as_str(),
-        ""
-            | "module"
+        "" | "module"
             | "text/javascript"
             | "application/javascript"
             | "text/ecmascript"

@@ -346,12 +346,8 @@ impl AgentTools {
                     files.extend(local_files);
                 }
                 Some((edit_path, error)) => {
-                    let notice = self.format_skipped_notice(
-                        &edit_path,
-                        Some(&key),
-                        &error,
-                        &mut redacted,
-                    );
+                    let notice =
+                        self.format_skipped_notice(&edit_path, Some(&key), &error, &mut redacted);
                     skipped.push(notice);
                 }
             }
@@ -385,7 +381,9 @@ impl AgentTools {
     ) -> String {
         let display = resolved.map_or_else(|| raw_path.to_owned(), |path| self.relative(path));
         let already_prefixed = error.message.starts_with(&format!("{display}: "))
-            || error.message.starts_with(&format!("[CONFLICT] {display}: "));
+            || error
+                .message
+                .starts_with(&format!("[CONFLICT] {display}: "));
         let raw_notice = if already_prefixed {
             format!("[SKIPPED EDIT] {}", error.message)
         } else {

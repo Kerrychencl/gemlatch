@@ -177,13 +177,8 @@ pub(super) fn apply_edit(req: &MatchEditRequest<'_>) -> MatchOutcome {
             redacted_hits: 0,
         };
     } else {
-        let ws_spans = find_trailing_ws_matches(
-            &norm,
-            &index,
-            start_idx,
-            end_idx_excl,
-            norm_old.as_ref(),
-        );
+        let ws_spans =
+            find_trailing_ws_matches(&norm, &index, start_idx, end_idx_excl, norm_old.as_ref());
         if ws_spans.len() == req.expect {
             ws_spans
         } else {
@@ -248,11 +243,7 @@ fn detect_default_eol(raw: &str) -> Eol {
             }
         }
     }
-    if crlf > lf_only {
-        Eol::Crlf
-    } else {
-        Eol::Lf
-    }
+    if crlf > lf_only { Eol::Crlf } else { Eol::Lf }
 }
 
 fn detect_local_span_eol(raw: &str, raw_start: usize, raw_end: usize, fallback: Eol) -> Eol {
@@ -508,8 +499,8 @@ fn build_zero_match_diagnostic(
 
     let eff_start = req.start_line.unwrap_or(1);
     let eff_end = req.end_line.unwrap_or(total_lines).min(total_lines);
-    let in_range = (has_range && total_lines > 0 && eff_start <= eff_end)
-        .then_some((eff_start, eff_end));
+    let in_range =
+        (has_range && total_lines > 0 && eff_start <= eff_end).then_some((eff_start, eff_end));
     let out_range = if total_lines > MAX_WS_SCAN_LINES {
         let anchor_start = eff_start.clamp(1, total_lines);
         let anchor_end = eff_end.clamp(anchor_start, total_lines);

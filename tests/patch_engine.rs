@@ -144,7 +144,11 @@ async fn trailing_ws_fallback_tolerates_trailing_ws_but_keeps_leading_indent_str
     let ok = tools
         .safe_patch(
             SafePatchArgs {
-                edits: vec![edit("app.py", "    x = 1\n    y = 2", "    x = 10\n    y = 20")],
+                edits: vec![edit(
+                    "app.py",
+                    "    x = 1\n    y = 2",
+                    "    x = 10\n    y = 20",
+                )],
                 ..Default::default()
             },
             CancellationToken::new(),

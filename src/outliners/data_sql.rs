@@ -542,8 +542,8 @@ pub(crate) fn extract_yaml(lines: &[&str]) -> Vec<OutlineEntry> {
             continue;
         }
         let next_top_raw_idx = top_indices.get(t + 1).copied();
-        let raw_bound = next_top_raw_idx
-            .map_or(lines.len(), |n| raw_entries[n].line_num.saturating_sub(1));
+        let raw_bound =
+            next_top_raw_idx.map_or(lines.len(), |n| raw_entries[n].line_num.saturating_sub(1));
         let parent_end_line = trim_trailing_blank(entry.line_num, raw_bound);
 
         symbols.push(OutlineEntry {

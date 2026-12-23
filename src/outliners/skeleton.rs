@@ -215,8 +215,7 @@ fn extract_skeleton_imports(lines: &[&str], lang: SkeletonLang) -> Vec<String> {
         Regex::new(r#"^import\s+(?:[A-Za-z_.][A-Za-z0-9_]*\s+)?""#).expect("go import regex")
     });
     static RUST_USE_RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^(?:pub(?:\([^)]*\))?\s+)?(?:use|extern\s+crate)\s+")
-            .expect("rust use regex")
+        Regex::new(r"^(?:pub(?:\([^)]*\))?\s+)?(?:use|extern\s+crate)\s+").expect("rust use regex")
     });
 
     let mut imports: Vec<String> = Vec::new();
@@ -722,15 +721,12 @@ fn build_type_skeleton_block(
     } else {
         format!("{base_indent}  ")
     };
-    let unit_label = if has_closing
-        || matches!(
-            sym.kind.as_str(),
-            "interface" | "struct" | "enum" | "trait"
-        ) {
-        UnitLabel::Members
-    } else {
-        UnitLabel::Lines
-    };
+    let unit_label =
+        if has_closing || matches!(sym.kind.as_str(), "interface" | "struct" | "enum" | "trait") {
+            UnitLabel::Members
+        } else {
+            UnitLabel::Lines
+        };
     SkeletonBlock {
         text: full_text,
         partial: Some(SkeletonPartialSpec {
@@ -840,9 +836,7 @@ fn is_class_member_field_line(t: &str) -> bool {
     let lhs_bytes = lhs.as_bytes();
     let mut colon_idx: Option<usize> = None;
     for (i, &b) in lhs_bytes.iter().enumerate() {
-        if b == b':'
-            && (i == 0 || lhs_bytes[i - 1] != b':')
-            && lhs_bytes.get(i + 1) != Some(&b':')
+        if b == b':' && (i == 0 || lhs_bytes[i - 1] != b':') && lhs_bytes.get(i + 1) != Some(&b':')
         {
             colon_idx = Some(i);
             break;
@@ -892,7 +886,10 @@ fn is_class_member_field_line(t: &str) -> bool {
     (first.is_ascii_alphabetic() || matches!(first, '_' | '#' | '$'))
         && chars.all(|c| {
             c.is_ascii_alphanumeric()
-                || matches!(c, '_' | ':' | '<' | '>' | ',' | '[' | ']' | '?' | '*' | '&' | ' ')
+                || matches!(
+                    c,
+                    '_' | ':' | '<' | '>' | ',' | '[' | ']' | '?' | '*' | '&' | ' '
+                )
         })
 }
 
@@ -1272,7 +1269,10 @@ pub(crate) fn build_skeleton_section(
                 let mut chunk = doc_lines;
                 chunk.extend(hdr_lines);
                 if lang == SkeletonLang::Py {
-                    chunk.push(format!("{ind}    ... # L{}-L{}", sym.start_line, sym.end_line));
+                    chunk.push(format!(
+                        "{ind}    ... # L{}-L{}",
+                        sym.start_line, sym.end_line
+                    ));
                 } else {
                     chunk.push(format!(
                         "{ind}  // ... (L{}-L{})",
@@ -1484,7 +1484,6 @@ fn pack_partial_block(
                 if rem_omitted == 0 {
                     if next_bytes + close_bytes <= avail_bytes {
                         picked_members.push(chunk.as_str());
-                        used_bytes = next_bytes;
                         chosen_omit.clear();
                         include_close = !close_str.is_empty();
                     }

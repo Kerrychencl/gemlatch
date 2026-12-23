@@ -59,8 +59,7 @@ pub(crate) fn supported_outline(path: &Path) -> bool {
     }
     matches!(
         ext.to_ascii_lowercase().as_str(),
-        "rs"
-            | "ts"
+        "rs" | "ts"
             | "tsx"
             | "py"
             | "pyi"
@@ -110,6 +109,7 @@ fn outline_entries_to_symbols(
             let start_idx = entry.start_line.saturating_sub(1);
             let end_idx = entry.end_line.min(lines.len());
             let sig_text = lines.get(start_idx).copied().unwrap_or(display.as_str());
+            let signature_hash = hash(sig_text);
             let full_text = if start_idx < end_idx {
                 lines[start_idx..end_idx].join("\n")
             } else {
@@ -121,7 +121,7 @@ fn outline_entries_to_symbols(
                 display,
                 lines: (entry.start_line, entry.end_line),
                 overload: None,
-                signature_hash: hash(sig_text),
+                signature_hash,
                 full_hash: hash(full_text),
             }
         })
