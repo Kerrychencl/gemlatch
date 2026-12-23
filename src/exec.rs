@@ -305,6 +305,14 @@ impl AllowlistExecutor {
         self.max_response_bytes
     }
 
+    pub(crate) fn preset_command_hint(&self, name: &str, args: &[String]) -> Option<String> {
+        let (preset, final_args) = self.prepare(name, args).ok()?;
+        let mut parts = Vec::with_capacity(final_args.len() + 1);
+        parts.push(preset.program.clone());
+        parts.extend(final_args);
+        Some(parts.join(" "))
+    }
+
     /// Redaction settings from `[redaction]` in allowlist.toml.
     pub fn redaction_config(&self) -> &RedactionConfig {
         &self.redaction
@@ -372,6 +380,14 @@ impl AllowlistExecutor {
         self.validate(name, args)
     }
 
+    /// Strict read-only verification check gate used by `run_checks`.
+    /// Rejects non-read-only presets, shell metachars, and mutating/watch/emit/build flags.
+    pub fn validate_readonly_check(&self, name: &str, args: &[String]) -> Result<(), ExecError> {
+        self.validate_readonly(name, args)?;
+        let (preset, final_args) = self.prepare(name, args)?;
+        validate_readonly_check_invocation(&preset.program, &final_args)
+    }
+
     pub fn readonly_preset_identity(
         &self,
         name: &str,
@@ -382,12 +398,8 @@ impl AllowlistExecutor {
             return None;
         }
         let (_, final_args) = self.prepare(name, args).ok()?;
-        // read_only is an operator assertion, not an input declaration. Cargo/build
-        // scripts, custom binaries, and arbitrary git commands may see inputs that
-        // cannot be fingerprinted here. Re-run them on every verification.
-        if preset.config.program != "git" || final_args != ["status", "--short"] {
-            return None;
-        }
+        let preset_version =
+            cacheable_readonly_preset_version(&preset.config.program, &final_args)?;
         let encoded = serde_json::to_vec(&serde_json::json!({
             "program": &preset.config.program,
             "fixed_args": &preset.config.fixed_args,
@@ -400,7 +412,7 @@ impl AllowlistExecutor {
         }))
         .ok()?;
         Some(ReadonlyPresetIdentity {
-            preset_version: "2-git-status",
+            preset_version,
             definition_fingerprint: crate::read_output::sha256_hex(&encoded),
         })
     }
@@ -585,6 +597,168 @@ fn program_name(program: &str) -> String {
         .unwrap_or(program)
         .to_ascii_lowercase();
     name.strip_suffix(".exe").unwrap_or(&name).to_owned()
+}
+
+fn node_entrypoint_tool(arg: &str) -> Option<&'static str> {
+    let file = arg.rsplit(['/', '\\']).next().unwrap_or(arg);
+    let lower = file.to_ascii_lowercase();
+    let stem = lower
+        .strip_suffix(".mjs")
+        .or_else(|| lower.strip_suffix(".cjs"))
+        .or_else(|| lower.strip_suffix(".js"))
+        .unwrap_or(&lower);
+    match stem {
+        "tsc" => Some("tsc"),
+        "eslint" => Some("eslint"),
+        "biome" => Some("biome"),
+        "pyright" => Some("pyright"),
+        _ => None,
+    }
+}
+
+fn effective_tool<'a>(program: &str, final_args: &'a [String]) -> (String, &'a [String]) {
+    let prog = program_name(program);
+    if prog == "node"
+        && let Some(first) = final_args.first()
+        && let Some(tool) = node_entrypoint_tool(first)
+    {
+        return (tool.to_owned(), &final_args[1..]);
+    }
+    (prog, final_args)
+}
+
+fn is_disallowed_readonly_flag(arg: &str) -> bool {
+    if arg.chars().any(|c| c.is_control() || "|&;><$`".contains(c)) {
+        return true;
+    }
+    if !arg.starts_with("--") && (arg == "-w" || arg == "-b" || arg.starts_with("-o")) {
+        return true;
+    }
+    let flag = arg.split('=').next().unwrap_or(arg);
+    let lower = flag.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "--fix"
+            | "--fix-dry-run"
+            | "--fix-only"
+            | "--fix-type"
+            | "--fix-unsafe"
+            | "--unsafe-fixes"
+            | "--unsafe"
+            | "--write"
+            | "--apply"
+            | "--apply-unsafe"
+            | "--add-noqa"
+            | "--watch"
+            | "--emit"
+            | "--emitdeclarationonly"
+            | "--build"
+            | "--out"
+            | "--outdir"
+            | "--outfile"
+            | "--output"
+            | "--output-file"
+            | "--incremental"
+            | "--tsbuildinfofile"
+            | "--install-types"
+            | "--createstub"
+            | "--cache"
+            | "--cache-location"
+            | "--allow-dirty"
+            | "--allow-staged"
+            | "--broken-code"
+            | "--init"
+            | "--clean"
+    )
+}
+
+fn validate_readonly_check_invocation(
+    program: &str,
+    final_args: &[String],
+) -> Result<(), ExecError> {
+    let (tool, tool_args) = effective_tool(program, final_args);
+    if tool == "git" {
+        return validate_readonly_git(final_args);
+    }
+    if final_args
+        .iter()
+        .any(|arg| is_disallowed_readonly_flag(arg.as_str()))
+    {
+        return Err(ExecError::Rejected(
+            "mutating, watch, emit, or output flag is forbidden in read-only checks".into(),
+        ));
+    }
+    let first = tool_args.first().map(String::as_str);
+    match tool.as_str() {
+        "tsc" => {
+            if !tool_args
+                .iter()
+                .any(|arg| arg.eq_ignore_ascii_case("--noemit"))
+            {
+                return Err(ExecError::Rejected(
+                    "tsc read-only check requires --noEmit".into(),
+                ));
+            }
+        }
+        "biome" | "ruff" => {
+            if first != Some("check") {
+                return Err(ExecError::Rejected(format!(
+                    "{tool} read-only check requires the 'check' subcommand"
+                )));
+            }
+        }
+        "cargo" => {
+            if !matches!(
+                first,
+                Some("check" | "clippy" | "metadata" | "tree" | "version" | "--version")
+            ) {
+                return Err(ExecError::Rejected(
+                    "cargo read-only check only permits check/clippy/metadata/tree/version".into(),
+                ));
+            }
+        }
+        "go" => {
+            if !matches!(first, Some("vet" | "version" | "list")) {
+                return Err(ExecError::Rejected(
+                    "go read-only check only permits vet/version/list".into(),
+                ));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn cacheable_readonly_preset_version(program: &str, final_args: &[String]) -> Option<&'static str> {
+    let (tool, tool_args) = effective_tool(program, final_args);
+    if tool == "git" {
+        return (final_args == ["status", "--short"]).then_some("2-git-status");
+    }
+    if final_args
+        .iter()
+        .any(|arg| is_disallowed_readonly_flag(arg.as_str()))
+    {
+        return None;
+    }
+    let first = tool_args.first().map(String::as_str);
+    match tool.as_str() {
+        "tsc" => tool_args
+            .iter()
+            .any(|arg| arg.eq_ignore_ascii_case("--noemit"))
+            .then_some("3-tsc-noemit"),
+        "eslint" => Some("3-eslint"),
+        "biome" => (first == Some("check")).then_some("3-biome-check"),
+        "ruff" => (first == Some("check")).then_some("3-ruff-check"),
+        "mypy" => Some("3-mypy"),
+        "pyright" | "basedpyright" => Some("3-pyright"),
+        "cargo" => match first {
+            Some("check") => Some("3-cargo-check"),
+            Some("clippy") => Some("3-cargo-clippy"),
+            _ => None,
+        },
+        "go" => (first == Some("vet")).then_some("3-go-vet"),
+        _ => None,
+    }
 }
 
 fn validate_program(program: &str) -> Result<(), ExecError> {

@@ -213,6 +213,7 @@ fn workspace_fingerprint(root: &Path) -> Option<String> {
         "pnpm-lock.yaml",
         "yarn.lock",
         "bun.lockb",
+        "bun.lock",
         "uv.lock",
         "poetry.lock",
         "go.sum",
@@ -334,6 +335,17 @@ fn toolchain_fingerprint(cwd: &Path) -> Option<String> {
         "XDG_CONFIG_HOME",
         "LC_ALL",
         "LANG",
+        "RUSTFLAGS",
+        "CARGO_ENCODED_RUSTFLAGS",
+        "RUSTC_WRAPPER",
+        "CARGO_TARGET_DIR",
+        "NODE_ENV",
+        "NODE_OPTIONS",
+        "PYTHONPATH",
+        "VIRTUAL_ENV",
+        "GOPATH",
+        "GOFLAGS",
+        "CGO_ENABLED",
     ] {
         material.push(0);
         material.extend_from_slice(name.as_bytes());
