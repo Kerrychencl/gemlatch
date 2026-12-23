@@ -775,7 +775,7 @@ mod tests {
     #[test]
     fn redacts_secrets_before_compaction_and_truncation() {
         let redactor = Redactor::default();
-        let fake_key = format!("{}FAKEKEY1234567890", "AKIA");
+        let fake_key = format!("{}FAKEKEY123456789", "AKIA");
         let raw = format!(
             "error[E0425]: cannot find value\n  --> src/lib.rs:10:5\n   |\n10 | let k = \"{fake_key}\";\n"
         );

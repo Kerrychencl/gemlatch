@@ -385,21 +385,17 @@ impl AgentTools {
             (body_pool * passed) / total.max(1)
         };
         let fail_pool = body_pool.saturating_sub(pass_pool);
-        let per_pass_budget = if passed > 0 {
-            let cap = if output_mode == RunChecksOutputMode::Compact {
-                COMPACT_PASS_MAX_BYTES
-            } else {
-                max_bytes
-            };
-            (pass_pool / passed).clamp(128, cap)
-        } else {
+        let pass_cap = if output_mode == RunChecksOutputMode::Compact {
             COMPACT_PASS_MAX_BYTES
-        };
-        let per_fail_budget = if non_pass_count > 0 {
-            (fail_pool / non_pass_count).max(256)
         } else {
-            body_pool
+            max_bytes
         };
+        let per_pass_budget = pass_pool
+            .checked_div(passed)
+            .map_or(COMPACT_PASS_MAX_BYTES, |share| share.clamp(128, pass_cap));
+        let per_fail_budget = fail_pool
+            .checked_div(non_pass_count)
+            .map_or(body_pool, |share| share.max(256));
 
         let mut sections = Vec::with_capacity(total + 1);
         sections.push(summary);

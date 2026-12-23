@@ -717,12 +717,10 @@ fn validate_readonly_check_invocation(
                 ));
             }
         }
-        "go" => {
-            if !matches!(first, Some("vet" | "version" | "list")) {
-                return Err(ExecError::Rejected(
-                    "go read-only check only permits vet/version/list".into(),
-                ));
-            }
+        "go" if !matches!(first, Some("vet" | "version" | "list")) => {
+            return Err(ExecError::Rejected(
+                "go read-only check only permits vet/version/list".into(),
+            ));
         }
         _ => {}
     }

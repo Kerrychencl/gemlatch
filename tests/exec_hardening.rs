@@ -409,7 +409,7 @@ allowed_subcommands = ["status"]
 #[tokio::test]
 async fn shell_exec_compact_strips_ansi_and_redacts_secrets_while_default_is_unchanged() {
     let (_ws, tools) = Workspace::with_shell();
-    let fake_secret = format!("{}TESTKEY1234567890", "AKIA");
+    let fake_secret = format!("{}TESTKEY123456789", "AKIA");
 
     // Default (compact=false) keeps exact existing JSON structure without "compacted" key.
     let raw_resp = tools
