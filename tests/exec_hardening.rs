@@ -645,13 +645,19 @@ async fn run_checks_uses_opt_in_verification_cache_for_expanded_cargo_check() {
 
     let (ws, tools) = Workspace::new(include_str!("../allowlist.toml"));
     fs::create_dir_all(ws.root.join("src")).unwrap();
-    fs::write(ws.root.join(".gitignore"), "/target\n").unwrap();
+    fs::write(ws.root.join(".gitignore"), "/target/\n").unwrap();
     fs::write(
         ws.root.join("Cargo.toml"),
         "[package]\nname = \"tiny_cache_test\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
     )
     .unwrap();
     fs::write(ws.root.join("src/lib.rs"), "pub fn val() -> u32 { 1 }\n").unwrap();
+    let lock_status = std::process::Command::new("cargo")
+        .args(["generate-lockfile", "--offline"])
+        .current_dir(&ws.root)
+        .status()
+        .unwrap();
+    assert!(lock_status.success());
     git(&ws.root, &["init", "-q"]);
     git(&ws.root, &["add", "."]);
     git(
