@@ -113,10 +113,8 @@ static BENIGN_ZERO_LEADING_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("static benign zero leading")
 });
 static BENIGN_ZERO_TRAILING_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?i)\b(?:errors?|warnings?|failures?|failed|failing)\s*(?:[:=]\s*0\b|\(\s*0\s*\))",
-    )
-    .expect("static benign zero trailing")
+    Regex::new(r"(?i)\b(?:errors?|warnings?|failures?|failed|failing)\s*(?:[:=]\s*0\b|\(\s*0\s*\))")
+        .expect("static benign zero trailing")
 });
 static GENERIC_ERROR_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -529,7 +527,8 @@ fn compact_vitest_jest(lines: &[&str], exit_code: Option<i32>) -> String {
             out.push(line);
             continue;
         }
-        if trimmed.starts_with("PASS ") || trimmed.starts_with("✓ ") || trimmed.starts_with("✔ ") {
+        if trimmed.starts_with("PASS ") || trimmed.starts_with("✓ ") || trimmed.starts_with("✔ ")
+        {
             in_fail_block = false;
             continue;
         }
@@ -631,9 +630,7 @@ fn compact_node(lines: &[&str], exit_code: Option<i32>) -> String {
                 in_failure_block = false;
                 continue;
             }
-            if trimmed.starts_with("ok ")
-                || trimmed.starts_with("✔ ")
-                || trimmed.starts_with("▶ ")
+            if trimmed.starts_with("ok ") || trimmed.starts_with("✔ ") || trimmed.starts_with("▶ ")
             {
                 flush_internal(&mut omitted_internal, &mut out);
                 in_failure_block = false;

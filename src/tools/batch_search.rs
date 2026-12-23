@@ -61,7 +61,9 @@ impl AgentTools {
             return Err(problem("execution was cancelled"));
         }
         if args.queries.is_empty() {
-            return Err(problem("batch_search requires between 1 and 16 queries (got 0)"));
+            return Err(problem(
+                "batch_search requires between 1 and 16 queries (got 0)",
+            ));
         }
         if args.queries.len() > MAX_QUERIES {
             return Err(problem(format!(
@@ -161,13 +163,8 @@ impl AgentTools {
         }
 
         let spill_dir = default_spill_dir();
-        let text = assemble_budgeted_output(
-            &sections,
-            max_bytes,
-            args.spill,
-            &spill_dir,
-            &self.redactor,
-        );
+        let text =
+            assemble_budgeted_output(&sections, max_bytes, args.spill, &spill_dir, &self.redactor);
         let (final_text, final_hits) = self.redactor.redact_counted(TextKind::Source, &text);
         Ok(ToolText {
             text: final_text,
@@ -413,7 +410,10 @@ impl NoisePolicy {
             };
         }
         let glob_lock = query.glob.as_deref().is_some_and(pattern_targets_lockfile);
-        let glob_min = query.glob.as_deref().is_some_and(pattern_targets_minified_or_map);
+        let glob_min = query
+            .glob
+            .as_deref()
+            .is_some_and(pattern_targets_minified_or_map);
         let pat_targets_path = matches!(query.kind, BatchSearchKind::Glob | BatchSearchKind::Fuzzy);
         let pat_lock = pat_targets_path && pattern_targets_lockfile(&query.pattern);
         let pat_min = pat_targets_path && pattern_targets_minified_or_map(&query.pattern);
@@ -577,11 +577,14 @@ fn extract_file_symbols(path: &Path, safe_source: &str) -> Vec<crate::symbols::S
 // Mode 1 & 2: text / regex
 // ---------------------------------------------------------------------------
 
+type MatchSpan = (usize, usize);
+type MatchedLine = (usize, Option<MatchSpan>);
+
 struct LineHit {
     line_num: usize,
     text: String,
     is_match: bool,
-    match_span: Option<(usize, usize)>,
+    match_span: Option<MatchSpan>,
 }
 
 fn build_search_regex(query: &BatchSearchQuery) -> ToolResult<Regex> {
@@ -605,7 +608,7 @@ fn collect_single_line_hits(
     lines: &[&str],
     regex: &Regex,
     max_matches: usize,
-) -> (Vec<(usize, Option<(usize, usize)>)>, usize, bool) {
+) -> (Vec<MatchedLine>, usize, bool) {
     let mut hits = Vec::new();
     let mut total = 0usize;
     let mut truncated = false;
@@ -626,7 +629,7 @@ fn collect_multiline_hits(
     text: &str,
     regex: &Regex,
     max_matches: usize,
-) -> (Vec<(usize, Option<(usize, usize)>)>, usize, bool) {
+) -> (Vec<MatchedLine>, usize, bool) {
     let mut line_starts = vec![0usize];
     for (idx, byte) in text.bytes().enumerate() {
         if byte == b'\n' {
@@ -678,7 +681,7 @@ fn collect_multiline_hits(
 
 fn expand_context_lines(
     lines: &[&str],
-    matched: &[(usize, Option<(usize, usize)>)],
+    matched: &[MatchedLine],
     context_lines: usize,
 ) -> Vec<LineHit> {
     let mut by_line: BTreeMap<usize, LineHit> = BTreeMap::new();
@@ -733,7 +736,10 @@ fn run_text_or_regex(
     let mut content_blocks: Vec<String> = Vec::new();
     let mut total_kept_matches = 0usize;
 
-    for entry in ctx.build_walker(&resolved.path, query.include_ignored).build() {
+    for entry in ctx
+        .build_walker(&resolved.path, query.include_ignored)
+        .build()
+    {
         if cancel.is_cancelled() {
             return Err(problem("execution was cancelled"));
         }
@@ -845,7 +851,10 @@ fn run_text_or_regex(
             } else {
                 let mut out = file_list.join("\n");
                 if truncated {
-                    out.push_str(&format!("\n... [truncated; showing {} files]", file_list.len()));
+                    out.push_str(&format!(
+                        "\n... [truncated; showing {} files]",
+                        file_list.len()
+                    ));
                 }
                 out
             }
@@ -874,7 +883,9 @@ fn run_text_or_regex(
             } else {
                 let mut out = content_blocks.join("\n");
                 if truncated {
-                    out.push_str(&format!("\n... [truncated at {total_kept_matches} matches]"));
+                    out.push_str(&format!(
+                        "\n... [truncated at {total_kept_matches} matches]"
+                    ));
                 }
                 out
             }
@@ -909,7 +920,10 @@ fn run_glob(
     let mut scanned = 0usize;
     let mut scan_capped = false;
 
-    for entry in ctx.build_walker(&resolved.path, query.include_ignored).build() {
+    for entry in ctx
+        .build_walker(&resolved.path, query.include_ignored)
+        .build()
+    {
         if cancel.is_cancelled() {
             return Err(problem("execution was cancelled"));
         }
@@ -1159,7 +1173,10 @@ fn run_fuzzy(
     let mut symbol_bytes = 0usize;
     let mut redacted = 0usize;
 
-    for entry in ctx.build_walker(&resolved.path, query.include_ignored).build() {
+    for entry in ctx
+        .build_walker(&resolved.path, query.include_ignored)
+        .build()
+    {
         if cancel.is_cancelled() {
             return Err(problem("execution was cancelled"));
         }
@@ -1217,10 +1234,7 @@ fn run_fuzzy(
                         is_symbol: true,
                         path: safe_path.display_path.clone(),
                         line: Some(start_line),
-                        label: format!(
-                            "[symbol] {}:{start_line} {sig}",
-                            safe_path.display_path
-                        ),
+                        label: format!("[symbol] {}:{start_line} {sig}", safe_path.display_path),
                     });
                 }
             }
@@ -1392,7 +1406,10 @@ fn run_symbol(
     let mut scanned_files = 0usize;
     let mut scanned_bytes = 0usize;
 
-    for entry in ctx.build_walker(&resolved.path, query.include_ignored).build() {
+    for entry in ctx
+        .build_walker(&resolved.path, query.include_ignored)
+        .build()
+    {
         if cancel.is_cancelled() {
             return Err(problem("execution was cancelled"));
         }
@@ -1538,7 +1555,9 @@ fn run_symbol(
             }
             let total = defs.len() + refs.len();
             if total > used {
-                out.push(format!("... [truncated; showing {used} of {total} symbol hits]"));
+                out.push(format!(
+                    "... [truncated; showing {used} of {total} symbol hits]"
+                ));
             }
             out.join("\n")
         }
@@ -1625,10 +1644,10 @@ fn is_paired_test_or_impl(target_display: &str, candidate_display: &str) -> bool
     {
         return true;
     }
-    let cand_in_tests_dir = cand_display.starts_with("tests/")
-        || cand_display.starts_with("test/")
-        || cand_display.contains("/tests/")
-        || cand_display.contains("/__tests__/");
+    let cand_in_tests_dir = candidate_display.starts_with("tests/")
+        || candidate_display.starts_with("test/")
+        || candidate_display.contains("/tests/")
+        || candidate_display.contains("/__tests__/");
     cand_in_tests_dir && cand_lower == target_lower
 }
 
@@ -1665,7 +1684,9 @@ fn run_related(
 ) -> ToolResult<(String, usize)> {
     let pattern = query.pattern.trim();
     if pattern.is_empty() {
-        return Err(problem("related pattern (file path or symbol) must not be empty"));
+        return Err(problem(
+            "related pattern (file path or symbol) must not be empty",
+        ));
     }
     let glob_filter = optional_glob_filter(query.glob.as_deref())?;
     let search_root = ctx.resolve_read_path(query.path.as_deref().unwrap_or("."))?;
@@ -1872,7 +1893,10 @@ fn run_related(
         && importers.is_empty()
         && references.is_empty()
     {
-        return Ok(("(no related files or references found)".to_owned(), redacted));
+        return Ok((
+            "(no related files or references found)".to_owned(),
+            redacted,
+        ));
     }
 
     let body = match output_mode {
@@ -1943,7 +1967,6 @@ fn run_related(
                 lines.push("[references]".to_owned());
                 for hit in references.iter().take(max_results - used) {
                     lines.push(format!("{}:{}: {}", hit.path, hit.line_num, hit.text));
-                    used += 1;
                 }
             }
             lines.join("\n")
@@ -2219,10 +2242,14 @@ fn validate_git_path_token(
                 )));
             }
             if !ctx.sandbox.is_unrestricted() && !resolved.starts_with(ctx.sandbox.root()) {
-                return Err(problem(format!("git pathspec '{token}' escapes workspace sandbox")));
+                return Err(problem(format!(
+                    "git pathspec '{token}' escapes workspace sandbox"
+                )));
             }
         } else if !ctx.sandbox.is_unrestricted() {
-            return Err(problem(format!("git pathspec '{token}' escapes workspace sandbox")));
+            return Err(problem(format!(
+                "git pathspec '{token}' escapes workspace sandbox"
+            )));
         }
     }
     Ok(())
@@ -2239,7 +2266,9 @@ fn validate_readonly_git_args(
         _ => &raw_tokens[..],
     };
     let Some(subcmd) = tokens.first() else {
-        return Err(problem("empty git query; example: 'status --short' or 'log -n 5 --oneline'"));
+        return Err(problem(
+            "empty git query; example: 'status --short' or 'log -n 5 --oneline'",
+        ));
     };
     if subcmd.starts_with('-') {
         return Err(problem(format!(
@@ -2274,7 +2303,9 @@ fn validate_readonly_git_args(
             || (arg.starts_with("-o") && arg.len() > 2)
             || (arg.starts_with("-O") && arg.len() > 2)
         {
-            return Err(problem(format!("flag '{arg}' is not allowed in read-only git query")));
+            return Err(problem(format!(
+                "flag '{arg}' is not allowed in read-only git query"
+            )));
         }
         if !arg.starts_with('-') {
             validate_git_path_token(ctx, cwd, arg, false)?;
@@ -2301,7 +2332,9 @@ fn validate_git_status_args(rest: &[String]) -> ToolResult<()> {
         if arg.starts_with("--") {
             let name = arg.split_once('=').map_or(arg.as_str(), |(n, _)| n);
             if name.starts_with("--v") {
-                return Err(problem(format!("flag '{arg}' is not allowed in read-only git status")));
+                return Err(problem(format!(
+                    "flag '{arg}' is not allowed in read-only git status"
+                )));
             }
         } else if let Some(short) = arg.strip_prefix('-') {
             for ch in short.chars() {
@@ -2374,7 +2407,9 @@ fn validate_git_branch_args(rest: &[String]) -> ToolResult<()> {
                     has_list = true;
                 }
             } else {
-                return Err(problem(format!("flag '{arg}' is not allowed in read-only git branch")));
+                return Err(problem(format!(
+                    "flag '{arg}' is not allowed in read-only git branch"
+                )));
             }
         } else if let Some(short) = arg.strip_prefix('-') {
             if short.is_empty() {
@@ -2454,7 +2489,9 @@ fn validate_git_tag_args(rest: &[String]) -> ToolResult<()> {
                     allows_pos = true;
                 }
             } else {
-                return Err(problem(format!("flag '{arg}' is not allowed in read-only git tag")));
+                return Err(problem(format!(
+                    "flag '{arg}' is not allowed in read-only git tag"
+                )));
             }
         } else if let Some(short) = arg.strip_prefix('-') {
             if let Some(rest_digits) = short.strip_prefix('n')
@@ -2496,7 +2533,9 @@ fn validate_git_grep_args(rest: &[String]) -> ToolResult<()> {
             "-f" | "--file" | "--untracked" | "--no-exclude-standard" | "--recurse-submodules"
         ) || (arg.starts_with("-f") && arg.len() > 2)
         {
-            return Err(problem(format!("flag '{arg}' is not allowed in read-only git grep")));
+            return Err(problem(format!(
+                "flag '{arg}' is not allowed in read-only git grep"
+            )));
         }
     }
     Ok(())
@@ -2512,7 +2551,9 @@ fn validate_git_rev_parse_args(rest: &[String]) -> ToolResult<()> {
             name,
             "--git-common-dir" | "--absolute-git-dir" | "--git-path" | "--shared-index-path"
         ) {
-            return Err(problem(format!("flag '{arg}' is not allowed in read-only git rev-parse")));
+            return Err(problem(format!(
+                "flag '{arg}' is not allowed in read-only git rev-parse"
+            )));
         }
     }
     Ok(())

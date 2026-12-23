@@ -224,7 +224,11 @@ allow_extra_args = false
     }
 
     // Mutating, watch, emit, build, and non-read-only invocations must be rejected.
-    assert!(executor.readonly_preset_identity("cargo_test", &[]).is_none());
+    assert!(
+        executor
+            .readonly_preset_identity("cargo_test", &[])
+            .is_none()
+    );
     assert!(executor.validate_readonly_check("cargo_test", &[]).is_err());
 
     assert!(executor.readonly_preset_identity("tsc_emit", &[]).is_none());

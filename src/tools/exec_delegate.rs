@@ -969,19 +969,35 @@ impl AgentTools {
             })
             .map_err(problem)?;
 
+        enum HoldOutcome {
+            Cancelled,
+            Finished,
+            TimedOut,
+        }
+
         let mut done_rx = entry.subscribe_done();
-        let completed_in_hold = if *done_rx.borrow() {
-            true
-        } else {
-            tokio::select! {
-                biased;
-                _ = cancel.cancelled() => {
-                    self.shell_tasks.cancel_and_remove(&entry.job_id).await;
-                    return Err(problem("execution was cancelled"));
+        let outcome = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => HoldOutcome::Cancelled,
+            done = super::shell_tasks::wait_until_done(&mut done_rx) => {
+                if done {
+                    HoldOutcome::Finished
+                } else {
+                    HoldOutcome::TimedOut
                 }
-                changed = done_rx.wait_for(|done| *done) => changed.is_ok(),
-                _ = tokio::time::sleep(std::time::Duration::from_millis(hold_ms)) => false,
             }
+            _ = tokio::time::sleep(std::time::Duration::from_millis(hold_ms)) => {
+                HoldOutcome::TimedOut
+            }
+        };
+
+        let completed_in_hold = match outcome {
+            HoldOutcome::Cancelled => {
+                self.shell_tasks.cancel_and_remove(&entry.job_id).await;
+                return Err(problem("execution was cancelled"));
+            }
+            HoldOutcome::Finished => true,
+            HoldOutcome::TimedOut => false,
         };
 
         if completed_in_hold

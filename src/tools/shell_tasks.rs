@@ -112,6 +112,18 @@ pub(crate) struct ShellJobEntry {
     state: Mutex<ShellJobState>,
 }
 
+/// Await background job completion without holding `watch::Ref` across `.await`.
+pub(crate) async fn wait_until_done(rx: &mut watch::Receiver<bool>) -> bool {
+    loop {
+        if *rx.borrow_and_update() {
+            return true;
+        }
+        if rx.changed().await.is_err() {
+            return false;
+        }
+    }
+}
+
 impl ShellJobEntry {
     pub(crate) fn subscribe_done(&self) -> watch::Receiver<bool> {
         self.done_rx.clone()
@@ -210,7 +222,9 @@ impl ShellTaskManager {
 
     pub(crate) fn spawn_job(&self, spec: SpawnShellJobSpec) -> Result<Arc<ShellJobEntry>, String> {
         if self.shutdown_token.is_cancelled() {
-            return Err("workspace is shutting down; cannot start background shell task".to_owned());
+            return Err(
+                "workspace is shutting down; cannot start background shell task".to_owned(),
+            );
         }
 
         let SpawnShellJobSpec {
@@ -352,13 +366,11 @@ impl ShellTaskManager {
         if let Some(entry) = entry {
             entry.cancel.cancel();
             let mut rx = entry.subscribe_done();
-            if !*rx.borrow() {
-                let _ = tokio::time::timeout(
-                    Duration::from_millis(CANCEL_REAP_GRACE_MS),
-                    rx.wait_for(|done| *done),
-                )
-                .await;
-            }
+            let _ = tokio::time::timeout(
+                Duration::from_millis(CANCEL_REAP_GRACE_MS),
+                wait_until_done(&mut rx),
+            )
+            .await;
         }
     }
 
@@ -521,17 +533,15 @@ impl AgentTools {
                 let wait_ms = args.wait_ms.unwrap_or(0).min(MAX_SMART_HOLD_MS);
                 if wait_ms > 0 && entry.is_running() {
                     let mut rx = entry.subscribe_done();
-                    if !*rx.borrow() {
-                        tokio::select! {
-                            biased;
-                            _ = cancel.cancelled() => {
-                                return Err(problem(
-                                    "execution was cancelled while waiting for shell job",
-                                ));
-                            }
-                            _ = rx.wait_for(|done| *done) => {}
-                            _ = tokio::time::sleep(Duration::from_millis(wait_ms)) => {}
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => {
+                            return Err(problem(
+                                "execution was cancelled while waiting for shell job",
+                            ));
                         }
+                        _ = wait_until_done(&mut rx) => {}
+                        _ = tokio::time::sleep(Duration::from_millis(wait_ms)) => {}
                     }
                 }
                 let waited_ms =
@@ -602,13 +612,11 @@ impl AgentTools {
                 if was_running {
                     entry.cancel.cancel();
                     let mut rx = entry.subscribe_done();
-                    if !*rx.borrow() {
-                        let _ = tokio::time::timeout(
-                            Duration::from_millis(CANCEL_REAP_GRACE_MS),
-                            rx.wait_for(|done| *done),
-                        )
-                        .await;
-                    }
+                    let _ = tokio::time::timeout(
+                        Duration::from_millis(CANCEL_REAP_GRACE_MS),
+                        wait_until_done(&mut rx),
+                    )
+                    .await;
                 }
                 if let Some(finished) = entry.finished_snapshot()
                     && entry.mark_ledger_recorded()
