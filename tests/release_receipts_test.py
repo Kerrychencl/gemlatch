@@ -114,6 +114,17 @@ class SourceStateTests(unittest.TestCase):
                 (root / "new.rs").write_text("untracked source", encoding="utf-8")
                 self.assertTrue(ARCHIVE.source_state()[1])
 
+    def test_read_cargo_version_supports_direct_and_workspace_inheritance(self):
+        with tempfile.TemporaryDirectory(prefix="gemlatch-version-") as directory:
+            cargo_toml = Path(directory) / "Cargo.toml"
+            cargo_toml.write_text('[package]\nname = "gemlatch"\nversion = "0.8.0"\n', encoding="utf-8")
+            self.assertEqual(ARCHIVE.read_cargo_version(cargo_toml), "0.8.0")
+            cargo_toml.write_text(
+                '[package]\nname = "gemlatch"\nversion.workspace = true\n\n[workspace.package]\nversion = "0.8.1"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(ARCHIVE.read_cargo_version(cargo_toml), "0.8.1")
+
 
 if __name__ == "__main__":
     unittest.main()

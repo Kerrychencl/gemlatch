@@ -26,6 +26,19 @@ def source_state():
     return sha, bool(status.strip())
 
 
+def read_cargo_version(cargo_toml: Path) -> str:
+    cargo = tomllib.loads(cargo_toml.read_text(encoding="utf-8"))
+    pkg_version = cargo["package"]["version"]
+    version = (
+        cargo["workspace"]["package"]["version"]
+        if isinstance(pkg_version, dict) and pkg_version.get("workspace") is True
+        else pkg_version
+    )
+    if not isinstance(version, str) or not version:
+        raise SystemExit(f"Invalid Cargo version in {cargo_toml}: {version!r}")
+    return version
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--platform", choices=PLATFORMS, required=True)
@@ -33,7 +46,7 @@ def main():
     parser.add_argument("--tag", required=True)
     parser.add_argument("--output", type=Path, default=Path("dist"))
     args = parser.parse_args()
-    version = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+    version = read_cargo_version(ROOT / "Cargo.toml")
     if args.tag != f"v{version}":
         raise SystemExit(f"Tag {args.tag!r} does not match Cargo version v{version}")
     binary_version = subprocess.check_output(

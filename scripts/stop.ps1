@@ -36,8 +36,10 @@ try {
         try { $state = Get-Content -LiteralPath $stateFile -Raw | ConvertFrom-Json }
         catch { throw "Cannot read process state; inspect $stateFile before retrying." }
         foreach ($property in $state.PSObject.Properties) {
+            if ($property.Name -notin @('Gateway', 'Tunnel')) { continue }
             $record = $property.Value
-            if ($null -eq $record) { continue }
+            if ($null -eq $record -or -not ($record -is [pscustomobject])) { continue }
+            if (-not $record.PSObject.Properties['Id'] -or -not $record.PSObject.Properties['Executable'] -or -not $record.PSObject.Properties['StartTimeUtcTicks']) { continue }
             $process = Get-Process -Id ([int]$record.Id) -ErrorAction SilentlyContinue
             if ($null -eq $process) { continue }
             $expectedName = if ($property.Name -eq 'Gateway') {

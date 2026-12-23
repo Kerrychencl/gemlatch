@@ -1,5 +1,12 @@
 # Changelog / 更新说明
 
+## 0.8.1 (2026-12-23)
+
+- **Model menu compatibility / 模型菜单兼容 (#58)**: `TaskReasoning::Everyday` / `Auto` now prefer `Helium` and fall back to legacy `Hydrogen` via `TaskReasoning::web_model_candidates()`; `advice.rs` classifies `helium` as `ModelTier::Standard` and derives synthetic cooldown checks from the candidate list. CLI help and `docs/delegate-guide.md` updated. / `Everyday` / `Auto` 档位改为优先匹配 `Helium` 并兼容回退旧版 `Hydrogen`，同步更新并发建议器与文档。
+- **Cold-start `@mention` auto-chip detection / 冷启动 `@mention` 自动转 chip 检测 (#61, Refs #54)**: Accept a verified real `inline-chip` when Gemini Web auto-converts an exact `@<app>` on cold start or fast insert without opening `.at-mentions-v2-panel` (plain typed text remains fail-closed), skip redundant DOM clicks when auto-chipped, extend the cold-start menu wait from `5s` to `8s`, and include actionable recovery guidance on `stage=menu_not_found`. Adds live custom-MCP and auto-chip mention fixtures plus E2E tests. / 修复冷启动或快速输入时 Gemini 自动将 `@<app>` 转为 `inline-chip` 不弹窗导致的误报 `stage=menu_not_found`，纯文本仍保持 fail-closed，并将等待上限放宽到 `8s` 且补充恢复提示。
+- **Windows script fixes / Windows 脚本修复 (#60, Refs #54)**: Restrict `scripts/stop.ps1` strict-mode iteration to `Gateway` / `Tunnel` process objects with required fields; extract `Wait-PublicMcpReady` and `Format-RedactedProbeError` in `scripts/start.ps1` (`15s` request / `60s` total HTTPS initialize timeout with redacted `last error:` and PS 5.1-safe `Read-TunnelLog` 429 check); convert the two `-EnableWebLead` hint lines in `scripts/start-delegate.bat` to pure ASCII to avoid `chcp 65001` offset parsing glitches. / 修复 `stop.ps1` 严格模式遍历布尔字段报错、放宽 `start.ps1` 公网握手超时并输出脱敏错误、修复 `start-delegate.bat` 的 `-EnableWebLead` 提示行 `chcp 65001` 解析偏移。
+- **Telemetry & repository hygiene / 遥测与仓库规范 (#50, #51)**: Extract `approval_tool` and persist task telemetry fields, adopt `.tracejit.toml` and explicit MSRV `1.96.0` CI job, and streamline the README hero around quota comparison and 3-step quick start. / 提取并持久化 `approval_tool` 等任务遥测字段，接入 `.tracejit.toml` 与 MSRV `1.96.0` 检查，并精简 README 首页。
+
 ## 0.8.0 (2026-12-17)
 
 ### Release checks / 发布前修正

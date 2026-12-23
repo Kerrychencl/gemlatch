@@ -22,7 +22,14 @@ jobs:
         run: |
           python3 - <<'PY'
           import os, pathlib, tomllib
-          version = tomllib.loads(pathlib.Path('Cargo.toml').read_text(encoding='utf-8'))['package']['version']
+          cargo = tomllib.loads(pathlib.Path('Cargo.toml').read_text(encoding='utf-8'))
+          pkg_version = cargo['package']['version']
+          version = (
+              cargo['workspace']['package']['version']
+              if isinstance(pkg_version, dict) and pkg_version.get('workspace') is True
+              else pkg_version
+          )
+          assert isinstance(version, str) and version, 'Cargo version must be a non-empty string'
           tag = os.environ['GITHUB_REF_NAME']
           assert tag == f'v{version}', 'tag and Cargo version differ'
           assert version in pathlib.Path('CHANGELOG.md').read_text(encoding='utf-8'), 'version missing from changelog'

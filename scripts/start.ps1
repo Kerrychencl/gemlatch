@@ -67,6 +67,66 @@ $state = [ordered]@{
     enable_web_lead = [bool]$EnableWebLead
 }
 
+function Format-RedactedProbeError {
+    param([string]$Message, [string[]]$Secrets = @())
+    if ([string]::IsNullOrWhiteSpace($Message)) { return 'unknown error' }
+    $clean = $Message -replace '[\r\n]+', ' '
+    foreach ($secret in $Secrets) {
+        if (-not [string]::IsNullOrWhiteSpace($secret)) {
+            $clean = $clean.Replace($secret, '<redacted>')
+        }
+    }
+    $clean = $clean -replace '/mcp/lead/[^/\s"''?#]+', '/mcp/lead/<redacted>'
+    $clean = $clean -replace '/mcp/[^/\s"''?#]+', '/mcp/<redacted>'
+    if ($clean.Length -gt 240) { $clean = $clean.Substring(0, 240) + '...' }
+    return $clean
+}
+
+function Wait-PublicMcpReady {
+    param(
+        [string]$Endpoint,
+        [string]$Body,
+        [string]$SecretKey,
+        [System.Diagnostics.Process]$GatewayProcess,
+        [System.Diagnostics.Process]$TunnelProcess,
+        [string]$Label = 'HTTPS',
+        [int]$TotalTimeoutSec = 60,
+        [int]$RequestTimeoutSec = 15,
+        [switch]$CheckRateLimit
+    )
+    $probeTimer = [Diagnostics.Stopwatch]::StartNew()
+    $lastProbeError = $null
+    while ($probeTimer.Elapsed.TotalSeconds -lt $TotalTimeoutSec) {
+        if ($GatewayProcess.HasExited -or $TunnelProcess.HasExited) {
+            throw "A gateway/tunnel process exited during $Label verification."
+        }
+        $remainingSec = [int][Math]::Ceiling($TotalTimeoutSec - $probeTimer.Elapsed.TotalSeconds)
+        $perRequestSec = [Math]::Max(1, [Math]::Min($RequestTimeoutSec, $remainingSec))
+        try {
+            $reply = Invoke-RestMethod -Uri $Endpoint -Method Post -ContentType 'application/json' `
+                -Headers @{ Accept = 'application/json, text/event-stream' } -Body $Body -TimeoutSec $perRequestSec
+            if ($reply.jsonrpc -eq '2.0' -and $reply.id -eq 1 -and
+                $reply.result.protocolVersion -eq '2025-11-25') {
+                return
+            }
+            $lastProbeError = 'unexpected MCP initialize response payload'
+        } catch {
+            $lastProbeError = Format-RedactedProbeError $_.Exception.Message @($Endpoint, $SecretKey)
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    if ($CheckRateLimit) {
+        $tail = Read-TunnelLog
+        if ($tail -match 'status 429') {
+            throw 'Cloudflare refused to provision a Quick Tunnel (HTTP 429 rate limit). Wait before retrying; repeated restarts consume the quota. No usable URL was saved.'
+        }
+    }
+    $detail = if ([string]::IsNullOrWhiteSpace($lastProbeError)) { 'unknown error' } else { $lastProbeError }
+    $labelPrefix = if ($Label -eq 'HTTPS') { 'Public HTTPS MCP' } else { "Public HTTPS $Label MCP" }
+    $savedHint = if ($Label -eq 'HTTPS') { 'no usable URL was saved.' } else { 'no usable lead URL was saved.' }
+    throw "$labelPrefix initialize did not pass within $TotalTimeoutSec seconds (last error: $detail). Private endpoint redacted; $savedHint"
+}
+
 function Save-ProcessState {
     param(
         [string]$Role,
@@ -406,25 +466,9 @@ try {
             clientInfo = @{ name = 'mcp-connectivity-check'; version = '1.0' }
         }
     } | ConvertTo-Json -Depth 5 -Compress
-    $timer.Restart()
-    $httpsReady = $false
-    while ($timer.Elapsed.TotalSeconds -lt 30) {
-        if ($gatewayProcess.HasExited -or $tunnelProcess.HasExited) { throw 'A gateway/tunnel process exited during HTTPS verification.' }
-        try {
-            $reply = Invoke-RestMethod -Uri $endpoint -Method Post -ContentType 'application/json' `
-                -Headers @{ Accept = 'application/json, text/event-stream' } -Body $initialize -TimeoutSec 5
-            if ($reply.jsonrpc -eq '2.0' -and $reply.id -eq 1 -and
-                $reply.result.protocolVersion -eq '2025-11-25') { $httpsReady = $true; break }
-        } catch { }
-        Start-Sleep -Milliseconds 250
-    }
-    if (-not $httpsReady) {
-        $tail = Read-TunnelLog
-        if ($tail -match 'status 429') {
-            throw 'Cloudflare refused to provision a Quick Tunnel (HTTP 429 rate limit). Wait before retrying; repeated restarts consume the quota. No usable URL was saved.'
-        }
-        throw 'Public HTTPS MCP initialize did not pass within 30 seconds. Private endpoint redacted; no usable URL was saved.'
-    }
+    Wait-PublicMcpReady -Endpoint $endpoint -Body $initialize -SecretKey $key `
+        -GatewayProcess $gatewayProcess -TunnelProcess $tunnelProcess `
+        -Label 'HTTPS' -TotalTimeoutSec 60 -RequestTimeoutSec 15 -CheckRateLimit
     Write-Host 'Public HTTPS MCP initialize -> 200; negotiated 2025-11-25.' -ForegroundColor Green
 
     $temporary = "$urlFile.tmp"
@@ -433,21 +477,9 @@ try {
     $leadEndpoint = $null
     if ($EnableWebLead) {
         $leadEndpoint = "$origin/mcp/lead/$leadKey"
-        $timer.Restart()
-        $leadHttpsReady = $false
-        while ($timer.Elapsed.TotalSeconds -lt 30) {
-            if ($gatewayProcess.HasExited -or $tunnelProcess.HasExited) { throw 'A gateway/tunnel process exited during Web Lead HTTPS verification.' }
-            try {
-                $reply = Invoke-RestMethod -Uri $leadEndpoint -Method Post -ContentType 'application/json' `
-                    -Headers @{ Accept = 'application/json, text/event-stream' } -Body $initialize -TimeoutSec 5
-                if ($reply.jsonrpc -eq '2.0' -and $reply.id -eq 1 -and
-                    $reply.result.protocolVersion -eq '2025-11-25') { $leadHttpsReady = $true; break }
-            } catch { }
-            Start-Sleep -Milliseconds 250
-        }
-        if (-not $leadHttpsReady) {
-            throw 'Public HTTPS Web Lead MCP initialize did not pass within 30 seconds. Private lead endpoint redacted; no usable lead URL was saved.'
-        }
+        Wait-PublicMcpReady -Endpoint $leadEndpoint -Body $initialize -SecretKey $leadKey `
+            -GatewayProcess $gatewayProcess -TunnelProcess $tunnelProcess `
+            -Label 'Web Lead' -TotalTimeoutSec 60 -RequestTimeoutSec 15
         Write-Host 'Public HTTPS Web Lead MCP initialize -> 200; negotiated 2025-11-25.' -ForegroundColor Green
         $leadTemp = "$leadUrlFile.tmp"
         [IO.File]::WriteAllText($leadTemp, "$leadEndpoint`r`n", $utf8)

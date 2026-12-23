@@ -9,9 +9,9 @@
 ## 1. 版本與基準資訊
 
 - **個人版名稱**：GemLatch-Fast
-- **個人分叉倉庫**：`https://github.com/Kerrychencl/gemlatch`
+- **個人分叉倉庫**：`https://github.com/Kerrychencl/gemlatch-fast`
 - **上游原始倉庫**：`https://github.com/DicSeek/gemlatch`
-- **目前對齊的上游基準版本**：`9b8ac25`（已包含上游 PR #58 與 PR #61 修復）
+- **目前對齊的上游基準版本**：`v0.8.1`（`7a05394`，已包含上游 PR #58、#60、#61、#62 修復）
 - **核心合併版本**：`610173c`（個人分叉 PR #2）
 - **外部依賴變動**：**0 個新增第三方套件**（完全純 Rust 實作，零額外執行環境依賴）
 
@@ -56,8 +56,8 @@
    ```
 2. **觸發雲端編譯 Windows 正式版**（不需在本機安裝 Rust）：
    ```powershell
-   gh workflow run build-windows.yml --repo Kerrychencl/gemlatch
+   gh workflow run build-windows.yml --repo Kerrychencl/gemlatch-fast
    ```
 3. **下載最新版執行檔並備份替換**：
-   - 使用 `gh run download <run-id> --repo Kerrychencl/gemlatch -n gemlatch-fast-windows-x86_64` 取得最新 `gemlatch.exe`。
+   - 使用 `gh run download <run-id> --repo Kerrychencl/gemlatch-fast -n gemlatch-fast-windows-x86_64` 取得最新 `gemlatch.exe`。
    - 先暫停執行中的舊版程式、備份原本的 `d:\AI_deploy_app\gemlatch\gemlatch.exe`，再覆蓋新檔（保留 `allowlist.toml`、`.runtime` 與啟動批次檔不動）。

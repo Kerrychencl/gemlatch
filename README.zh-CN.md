@@ -3,7 +3,7 @@
 # GemLatch-Fast（[DicSeek/gemlatch](https://github.com/DicSeek/gemlatch) 個人二次修改版）
 
 > [!IMPORTANT]
-> **非原作者與二次修改聲明**：本倉庫（`Kerrychencl/gemlatch`）是由 **Kerrychencl** 維護的**個人二次修改分支版本**，**我並非 GemLatch 原作者**。原始架構與主要著作權皆歸屬於上游原專案 **[DicSeek/gemlatch](https://github.com/DicSeek/gemlatch)**，本倉庫依原專案之 GNU GPLv3（`GPL-3.0-only`）授權條款釋出與修改。
+> **非原作者與二次修改聲明**：本倉庫（`Kerrychencl/gemlatch-fast`）是由 **Kerrychencl** 維護的**個人二次修改分支版本**，**我並非 GemLatch 原作者**。原始架構與主要著作權皆歸屬於上游原專案 **[DicSeek/gemlatch](https://github.com/DicSeek/gemlatch)**，本倉庫依原專案之 GNU GPLv3（`GPL-3.0-only`）授權條款釋出與修改。
 >
 > **本倉庫最主要的修改內容**（純 Rust 實作、零新增第三方依賴，完整檔案對照見 [FORK_CHANGES.md](FORK_CHANGES.md)）：
 > - **安全改檔引擎強化（`safe_patch`）**：保留原始換行格式（CRLF/LF/混合）與編碼標記（BOM），新增行數範圍鎖定、嚴格縮排下的行尾空白容錯、預演（`dry_run`）／容錯（`best_effort`）模式，以及經敏感資訊遮罩的近似行診斷。
@@ -63,7 +63,7 @@
 | [docs/delegate-guide.md](docs/delegate-guide.md) | Chrome 136 CDP 配置、`--concurrent` / DAG 蜂群模式、Web Lead 双主控（`@MY-Lead`）、`--attach`、退出码与弹窗 FAQ |
 | [docs/reference.md](docs/reference.md) | 架构原理、完整工具与三角色权限矩阵、`allowlist.toml`、密钥脱敏、CAS、恢复与资源策略及配套生态 |
 | [examples/README.md](examples/README.md) | 多语言 `allowlist` 模板、主 Agent 委派规则与派单脚本 |
-| [CHANGELOG.md](CHANGELOG.md) | 版本更新日志与升级说明（最新：[v0.8.0](https://github.com/DicSeek/gemlatch/releases/tag/v0.8.0)） |
+| [CHANGELOG.md](CHANGELOG.md) | 版本更新日志与升级说明（最新：[v0.8.1](https://github.com/DicSeek/gemlatch/releases/tag/v0.8.1)） |
 | [FORK_CHANGES.md](FORK_CHANGES.md) | **GemLatch-Fast** 個人二次修改完整紀錄、檔案清單與同步上游步驟 |
 
 ## 开源协议
