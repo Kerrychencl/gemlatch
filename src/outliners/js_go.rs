@@ -698,7 +698,7 @@ pub(crate) fn extract_ts_js(lines: &[&str]) -> Vec<OutlineEntry> {
             }
         }
 
-        if !matched_top && i + 1 <= current_class_end {
+        if !matched_top && i < current_class_end {
             if let Some(caps) = CLASS_MEMBER_RE.captures(line) {
                 let indent_raw = &caps[1];
                 let member_name = &caps[3];
@@ -741,7 +741,7 @@ pub(crate) fn extract_ts_js(lines: &[&str]) -> Vec<OutlineEntry> {
                     }
                 }
             }
-        } else if !matched_top && i + 1 <= current_fn_end {
+        } else if !matched_top && i < current_fn_end {
             if let Some(caps) = ROUTE_RE.captures(line) {
                 let end_line = find_paren_call_end(lines, i);
                 symbols.push(OutlineEntry {
@@ -760,7 +760,7 @@ pub(crate) fn extract_ts_js(lines: &[&str]) -> Vec<OutlineEntry> {
                 name: clip_chars(&caps[1], 64),
                 start_line: i + 1,
                 end_line,
-                depth: usize::from(i + 1 <= current_suite_end),
+                depth: usize::from(i < current_suite_end),
                 detail: None,
             });
         }

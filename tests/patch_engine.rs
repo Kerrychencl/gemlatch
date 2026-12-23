@@ -163,7 +163,11 @@ async fn trailing_ws_fallback_tolerates_trailing_ws_but_keeps_leading_indent_str
     let bad_indent = tools
         .safe_patch(
             SafePatchArgs {
-                edits: vec![edit("app.py", "    z = 3", "    z = 99")],
+                edits: vec![edit(
+                    "app.py",
+                    "    y = 20\n    z = 3",
+                    "    y = 20\n    z = 99",
+                )],
                 ..Default::default()
             },
             CancellationToken::new(),
@@ -383,7 +387,7 @@ async fn zero_match_diagnostics_redact_toml_and_rs_secrets_and_bound_snippets() 
     fs::write(
         ws.path().join("src/secret.rs"),
         format!(
-            "const TOKEN: &str = \"{gh_token}\";\nfn connect() {{\n\tlet retry_limit = 5;\n\tprintln!(\"connecting\");\n}}\n"
+            "const RAW_VAL: &str = \"{gh_token}\";\nfn connect() {{\n\tlet retry_limit = 5;\n\tprintln!(\"connecting\");\n}}\n"
         ),
     )
     .unwrap();
@@ -540,7 +544,7 @@ async fn best_effort_commits_valid_files_enforces_fence_rolls_back_and_rejects_a
     fs::write(ws.path().join("src/bad.rs"), "let a = 1;\nlet b = 2;\n").unwrap();
     fs::write(
         ws.path().join("src/config.toml"),
-        format!("[auth]\napi_key = \"{secret}\"\nmode = \"prod\"\n"),
+        format!("[auth]\napi_key = \"{secret}\"\nendpoint = \"https://api.example.com/v1\"\n"),
     )
     .unwrap();
     fs::write(ws.path().join("docs/fenced.txt"), "keep\n").unwrap();
@@ -550,7 +554,11 @@ async fn best_effort_commits_valid_files_enforces_fence_rolls_back_and_rejects_a
             SafePatchArgs {
                 edits: vec![
                     edit("src/good.rs", "{ 1 }", "{ 42 }"),
-                    edit("src/config.toml", "mode = \"staging\"", "mode = \"dev\""),
+                    edit(
+                        "src/config.toml",
+                        "endpoint = \"https://api.example.com/v2\"",
+                        "endpoint = \"https://api.example.com/v3\"",
+                    ),
                     // Per-file atomicity: first edit matches, second fails -> skip src/bad.rs.
                     edit("src/bad.rs", "let a = 1;", "let a = 10;"),
                     edit("src/bad.rs", "let missing = 3;", "let missing = 4;"),
@@ -584,6 +592,7 @@ async fn best_effort_commits_valid_files_enforces_fence_rolls_back_and_rejects_a
         result.contains("[SKIPPED EDIT] src/placeholder.rs:"),
         "{result}"
     );
+    assert!(result.contains("Closest match near line 3"), "{result}");
     assert!(result.contains("[REDACTED]"), "{result}");
     assert!(!result.contains(secret), "{result}");
 

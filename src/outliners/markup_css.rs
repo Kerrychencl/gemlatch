@@ -692,17 +692,13 @@ fn find_raw_block_close_tag(
                 || bytes[pos - 1].is_ascii_whitespace()
                 || matches!(bytes[pos - 1], b';' | b'{' | b'}'))
         {
-            match bytes[pos + 2..].iter().position(|&b| b == b'\n') {
-                Some(offset) => {
-                    let nl = pos + 2 + offset;
-                    line_start = nl + 1;
-                    line_end = None;
-                    regex_cache = None;
-                    pos = nl + 1;
-                    continue;
-                }
-                None => return None,
-            }
+            let offset = bytes[pos + 2..].iter().position(|&b| b == b'\n')?;
+            let nl = pos + 2 + offset;
+            line_start = nl + 1;
+            line_end = None;
+            regex_cache = None;
+            pos = nl + 1;
+            continue;
         }
 
         if lower_tag == "script"
@@ -1291,7 +1287,7 @@ fn extract_template_symbols(lines: &[&str], mode: TemplateMode) -> Vec<OutlineEn
                         if !last_prefix.trim().is_empty() {
                             inner_lines.push(last_prefix.to_owned());
                         }
-                    } else if close_line_idx >= open_end_line_idx + 1 {
+                    } else if close_line_idx > open_end_line_idx {
                         inner_lines.push(lines[close_line_idx].to_owned());
                     }
                 }

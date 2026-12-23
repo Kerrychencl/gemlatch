@@ -417,7 +417,7 @@ fn extract_preceding_doc(
         } else if open_trim.contains("*/") {
             return Vec::new();
         }
-        if prev_idx - open_idx + 1 <= 2 {
+        if prev_idx - open_idx < 2 {
             return lines[open_idx..=prev_idx]
                 .iter()
                 .map(|&l| l.to_owned())
@@ -650,7 +650,7 @@ fn render_type_block(lines: &[&str], sym: &OutlineEntry, lang: SkeletonLang) -> 
     if e < s {
         return Vec::new();
     }
-    if e - s + 1 <= 15 {
+    if e - s < 15 {
         return lines[s..=e].iter().map(|&l| l.to_owned()).collect();
     }
     let cmt = lang.comment_prefix();
@@ -1602,8 +1602,7 @@ pub(crate) fn pack_section_to_budget(section: &BuiltSkeletonSection, byte_budget
                 return full_text.clone();
             }
             let mut out = header.clone();
-            let mut count = 0usize;
-            for line in lines {
+            for (count, line) in lines.iter().enumerate() {
                 let remaining = lines.len().saturating_sub(count + 1);
                 let footer = if remaining > 0 {
                     format!("\n... (+{remaining} more symbols omitted)")
@@ -1619,7 +1618,6 @@ pub(crate) fn pack_section_to_budget(section: &BuiltSkeletonSection, byte_budget
                 }
                 out.push('\n');
                 out.push_str(line);
-                count += 1;
             }
             out
         }
