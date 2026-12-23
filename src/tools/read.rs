@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use super::args::{
-    BatchReadArgs, CodeContextArgs, CodeOutlineArgs, CodeSearchArgs, ReadImageArgs,
+    BatchReadArgs, CodeContextArgs, CodeOutlineArgs, CodeSearchArgs, OutlineMode, ReadImageArgs,
     WorkspaceSnapshotArgs,
 };
 use super::helpers::{clip_chars, poisoned, problem, read_lossy, read_text, walk};
@@ -299,6 +299,7 @@ impl AgentTools {
         };
         let owning_root = self.owning_root(&resolved, fallback);
         let max_files = args.max_files.unwrap_or(40);
+        let mode = args.mode.unwrap_or_default();
         let mut output = String::new();
         let mut count = 0;
         let mut redacted = 0usize;
@@ -316,10 +317,7 @@ impl AgentTools {
             // `dist` is skipped relative to the root that owns the file, so a
             // read root whose own ancestors contain `dist` is not hidden.
             if !entry.file_type().is_some_and(|kind| kind.is_file())
-                || entry
-                    .path()
-                    .extension()
-                    .is_none_or(|ext| !matches!(ext.to_str(), Some("rs" | "ts" | "tsx")))
+                || !crate::symbols::supported_outline(entry.path())
                 || entry.path().to_string_lossy().ends_with(".d.ts")
                 || entry
                     .path()
@@ -352,38 +350,74 @@ impl AgentTools {
                     continue;
                 }
             };
-            let mut signatures = Vec::new();
-            if safe_path.path.extension().is_some_and(|ext| ext == "rs") {
-                match syn::parse_file(&source) {
-                    Ok(ast) => signatures.extend(
-                        crate::symbols::rust_symbols(&ast.items)
+            let kind = text_kind_for_path(&safe_path.path);
+            match mode {
+                OutlineMode::Outline => {
+                    let ext = safe_path
+                        .path
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .unwrap_or("");
+                    let mut signatures = Vec::new();
+                    if ext.eq_ignore_ascii_case("rs") {
+                        match syn::parse_file(&source) {
+                            Ok(ast) => signatures.extend(
+                                crate::symbols::rust_symbols(&ast.items)
+                                    .into_iter()
+                                    .map(|item| item.outline(true)),
+                            ),
+                            Err(error) => {
+                                signatures.push(format!(
+                                    "[syntax-fallback] {}",
+                                    clip_chars(&error.to_string(), 120)
+                                ));
+                                outline_fallback(&source, &mut signatures);
+                            }
+                        }
+                    } else if ext.eq_ignore_ascii_case("ts") || ext.eq_ignore_ascii_case("tsx") {
+                        signatures = crate::typescript::symbols(&source)
                             .into_iter()
-                            .map(|item| item.outline(true)),
-                    ),
-                    Err(error) => {
-                        signatures.push(format!(
-                            "[syntax-fallback] {}",
-                            clip_chars(&error.to_string(), 120)
-                        ));
-                        outline_fallback(&source, &mut signatures);
+                            .map(|item| item.outline(true))
+                            .collect();
+                    } else {
+                        signatures = crate::outliners::extract_entries(&safe_path.path, &source)
+                            .into_iter()
+                            .map(|entry| entry.format_inline())
+                            .collect();
                     }
+                    let row = format!("{relative}: {}\n", signatures.join(" | "));
+                    let (line, hits) = self.redactor.redact_counted(kind, &row);
+                    redacted += hits;
+                    output.push_str(&line);
                 }
-            } else {
-                signatures = crate::typescript::symbols(&source)
-                    .into_iter()
-                    .map(|item| item.outline(true))
-                    .collect();
+                OutlineMode::Skeleton => {
+                    let remaining = self.response_bytes.saturating_sub(output.len());
+                    if remaining < 128 {
+                        output.push_str("[files folded; narrow subpath or increase max_files]\n");
+                        break;
+                    }
+                    let (safe_source, source_hits) = self.redactor.redact_counted(kind, &source);
+                    redacted += source_hits;
+                    let rendered = crate::outliners::extract_skeleton_bounded(
+                        &relative,
+                        &safe_path.path,
+                        &safe_source,
+                        remaining,
+                    );
+                    let (safe_rendered, render_hits) =
+                        self.redactor.redact_counted(kind, &rendered);
+                    redacted += render_hits;
+                    if !output.is_empty() {
+                        output.push('\n');
+                    }
+                    output.push_str(&safe_rendered);
+                    output.push('\n');
+                }
             }
-            let (line, hits) = self.redactor.redact_counted(
-                TextKind::Source,
-                &format!("{relative}: {}\n", signatures.join(" | ")),
-            );
-            redacted += hits;
-            output.push_str(&line);
             count += 1;
         }
         if count == 0 && output.is_empty() {
-            output.push_str("(no Rust/TypeScript/TSX files)\n");
+            output.push_str("(no supported source files)\n");
         }
         let (text, additional) = self.redactor.redact_counted(TextKind::Source, &output);
         Ok(ToolText {
