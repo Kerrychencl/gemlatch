@@ -1,0 +1,45 @@
+name: Build Windows Release (GemLatch-Fast)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-windows:
+    name: GemLatch-Fast Windows Release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+
+      - name: Build release binary
+        shell: pwsh
+        run: |
+          cargo build --release --locked
+          .\target\release\gemlatch.exe --version
+
+      - name: Package artifact
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item .\target\release\gemlatch.exe dist\gemlatch.exe
+          Copy-Item .\FORK_CHANGES.md dist\FORK_CHANGES.md
+          $hash = (Get-FileHash -Algorithm SHA256 dist\gemlatch.exe).Hash
+          "$hash  gemlatch.exe" | Set-Content -Encoding utf8 dist\SHA256SUMS.txt
+          Get-Content dist\SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gemlatch-fast-windows-x86_64
+          path: dist/*
+          if-no-files-found: error
