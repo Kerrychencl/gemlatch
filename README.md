@@ -1,6 +1,21 @@
-[简体中文](README.zh-CN.md) | **English**
+[简体中文](README.zh-CN.md) | **English** | [Fork Changelog](FORK_CHANGES.md)
 
-# GemLatch
+# GemLatch-Fast *(Personal Fork of [DicSeek/gemlatch](https://github.com/DicSeek/gemlatch))*
+
+> [!IMPORTANT]
+> **Fork & Attribution Notice**: This repository (`Kerrychencl/gemlatch`) is a **personal modified fork** maintained by **Kerrychencl**. **I am NOT the original author of GemLatch.** All original design, codebase, and credit belong to the upstream project **[DicSeek/gemlatch](https://github.com/DicSeek/gemlatch)** under GNU GPLv3 (`GPL-3.0-only`).
+>
+> **Main Changes in This Fork** *(pure Rust, zero new external crates; see [FORK_CHANGES.md](FORK_CHANGES.md) for the full file-by-file breakdown)*:
+> - **Hardened `safe_patch` engine**: preserves CRLF/LF/mixed EOL and UTF-8 BOM, supports 1-based line bounds, strict-indent trailing-whitespace fallback, `dry_run` / `best_effort`, and redacted closest-line diagnostics.
+> - **10+ language outliner & `skeleton` mode**: extends `code_outline` beyond Rust/TS to Python, JS/Go, HTML/Vue/Svelte/CSS, Markdown/YAML/JSON/SQL, plus a signature-only `skeleton` view.
+> - **Parallel `batch_search`**: runs 1–16 concurrent queries (`text`, `regex`, `glob`, `fuzzy`, `symbol`, `related`, read-only `git`), auto-skips lockfiles/minified assets, uses water-fill budgeting, and supports redacted spill files.
+> - **Gemini Web schema sanitizer & framework-aware output compactor**: cleans incompatible JSON Schema fields for Gemini Web roles and strips ANSI/progress noise while compacting Cargo/TSC/Pytest/Vitest/Jest/Go/Node outputs (redacted before truncation).
+> - **Concurrent read-only `run_checks`, expanded cache & 45s Smart Hold (`shell_task`)**: parallel safe-mode checks with `fail_fast`, expanded verification cache with gitignored-source invalidation, and background process supervision with 45s smart hold.
+> - **Personal Windows build workflow**: adds a manual `.github/workflows/build-windows.yml` to build `gemlatch.exe` via GitHub Actions without modifying upstream release workflows.
+
+---
+
+## Upstream GemLatch Overview
 
 [![CI](https://github.com/DicSeek/gemlatch/actions/workflows/ci.yml/badge.svg)](https://github.com/DicSeek/gemlatch/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/DicSeek/gemlatch?sort=semver)](https://github.com/DicSeek/gemlatch/releases/latest)
@@ -49,6 +64,7 @@ All advanced features — **Swarm Mode** (up to 8 concurrent workers & DAG batch
 | [docs/reference.md](docs/reference.md) | Architecture, complete tool & 3-role permission matrix, `allowlist.toml`, secret redaction, CAS, recovery & resource limits, and ecosystem |
 | [examples/README.md](examples/README.md) | Multi-language `allowlist` presets, host-agent rules, and dispatch script templates |
 | [CHANGELOG.md](CHANGELOG.md) | Release notes and upgrade details (latest: [v0.8.0](https://github.com/DicSeek/gemlatch/releases/tag/v0.8.0)) |
+| [FORK_CHANGES.md](FORK_CHANGES.md) | Complete list of personal fork modifications in **GemLatch-Fast** and upstream sync workflow |
 
 ## License
 

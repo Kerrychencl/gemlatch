@@ -1,6 +1,21 @@
-**简体中文** | [English](README.md)
+**简体中文** | [English](README.md) | [個人版修改紀錄](FORK_CHANGES.md)
 
-# GemLatch
+# GemLatch-Fast（[DicSeek/gemlatch](https://github.com/DicSeek/gemlatch) 個人二次修改版）
+
+> [!IMPORTANT]
+> **非原作者與二次修改聲明**：本倉庫（`Kerrychencl/gemlatch`）是由 **Kerrychencl** 維護的**個人二次修改分支版本**，**我並非 GemLatch 原作者**。原始架構與主要著作權皆歸屬於上游原專案 **[DicSeek/gemlatch](https://github.com/DicSeek/gemlatch)**，本倉庫依原專案之 GNU GPLv3（`GPL-3.0-only`）授權條款釋出與修改。
+>
+> **本倉庫最主要的修改內容**（純 Rust 實作、零新增第三方依賴，完整檔案對照見 [FORK_CHANGES.md](FORK_CHANGES.md)）：
+> - **安全改檔引擎強化（`safe_patch`）**：保留原始換行格式（CRLF/LF/混合）與編碼標記（BOM），新增行數範圍鎖定、嚴格縮排下的行尾空白容錯、預演（`dry_run`）／容錯（`best_effort`）模式，以及經敏感資訊遮罩的近似行診斷。
+> - **多語言大綱與精簡骨架模式（`code_outline`）**：在保留原版 Rust／TypeScript 行為下，擴充支援 Python、JS/Go、HTML/Vue/Svelte/CSS、Markdown/YAML/JSON/SQL 等 10+ 語言家族，並新增只保留介面簽名的 `skeleton` 模式。
+> - **平行批次搜尋（`batch_search`）**：單次同時執行 1–16 組查詢（文字、正規、檔名、模糊、符號、關聯檔、唯讀 Git），自動過濾鎖定檔與壓縮檔、水填充公平分配輸出預算，並支援遮罩後溢位存檔。
+> - **網頁端介面相容清理與框架感知輸出壓縮**：對接 Gemini 網頁端角色時自動清理不相容 Schema 欄位；去除終端機亂碼與進度條雜訊，先遮罩再精簡 Cargo／TSC／Pytest／Vitest／Jest／Go／Node 錯誤輸出。
+> - **平行唯讀檢查（`run_checks`）、強化驗證快取與 45 秒背景任務（`shell_task`）**：安全模式下可平行跑多組只讀檢查並支援遇錯快停；擴充快取並修補 `.gitignore` 原始碼變動失效機制；新增長時指令 45 秒自動轉背景與行程樹管理。
+> - **個人 Windows 雲端打包流程**：新增獨立手動觸發腳本 `.github/workflows/build-windows.yml`，不改動上游發布流程即可透過 GitHub Actions 產出最新版 `gemlatch.exe`。
+
+---
+
+## 上游原版 GemLatch 簡介
 
 [![CI](https://github.com/DicSeek/gemlatch/actions/workflows/ci.yml/badge.svg)](https://github.com/DicSeek/gemlatch/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/DicSeek/gemlatch?sort=semver)](https://github.com/DicSeek/gemlatch/releases/latest)
@@ -49,6 +64,7 @@
 | [docs/reference.md](docs/reference.md) | 架构原理、完整工具与三角色权限矩阵、`allowlist.toml`、密钥脱敏、CAS、恢复与资源策略及配套生态 |
 | [examples/README.md](examples/README.md) | 多语言 `allowlist` 模板、主 Agent 委派规则与派单脚本 |
 | [CHANGELOG.md](CHANGELOG.md) | 版本更新日志与升级说明（最新：[v0.8.0](https://github.com/DicSeek/gemlatch/releases/tag/v0.8.0)） |
+| [FORK_CHANGES.md](FORK_CHANGES.md) | **GemLatch-Fast** 個人二次修改完整紀錄、檔案清單與同步上游步驟 |
 
 ## 开源协议
 
