@@ -25,6 +25,7 @@ mod batch_tools;
 mod exec_delegate;
 mod helpers;
 mod patch;
+mod patch_match;
 mod read;
 #[cfg(test)]
 mod tests;

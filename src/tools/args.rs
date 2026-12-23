@@ -13,11 +13,22 @@ pub struct WorkspaceSnapshotArgs {
     pub include_preflight: Option<bool>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OutlineMode {
+    #[default]
+    Outline,
+    Skeleton,
+}
+
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CodeOutlineArgs {
     pub subpath: Option<String>,
     pub max_files: Option<usize>,
+    /// Output format: "outline" (default symbol lines) or "skeleton" (signature-only code skeleton).
+    #[serde(default)]
+    pub mode: Option<OutlineMode>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -71,7 +82,7 @@ pub struct ReadImageArgs {
     pub max_bytes: Option<usize>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PatchEdit {
     pub path: String,
@@ -83,13 +94,25 @@ pub struct PatchEdit {
     /// Set to true to create a brand-new file (requires empty `old_str`, omitted `expect`, and a non-existent target path).
     #[serde(default)]
     pub create: bool,
+    /// Optional 1-based inclusive start line bound for matching `old_str`.
+    #[serde(default)]
+    pub start_line: Option<usize>,
+    /// Optional 1-based inclusive end line bound for matching `old_str`.
+    #[serde(default)]
+    pub end_line: Option<usize>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SafePatchArgs {
     pub edits: Vec<PatchEdit>,
     pub verify: Option<String>,
+    /// Preview patch diffs without writing files or creating snapshots.
+    #[serde(default)]
+    pub dry_run: bool,
+    /// Apply non-failing edits and report failures separately instead of aborting the batch.
+    #[serde(default)]
+    pub best_effort: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

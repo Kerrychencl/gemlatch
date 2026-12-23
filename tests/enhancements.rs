@@ -142,6 +142,7 @@ async fn external_reads_redact_before_slicing_and_patch_checks_original_hash() {
         expect: None,
         create: false,
         expected_sha256: Some(sha.clone()),
+        ..Default::default()
     };
     let edits = || {
         vec![
@@ -152,6 +153,7 @@ async fn external_reads_redact_before_slicing_and_patch_checks_original_hash() {
     let patch = |edits| SafePatchArgs {
         edits,
         verify: None,
+        ..Default::default()
     };
     let conflict = tools
         .safe_patch(
@@ -762,6 +764,7 @@ async fn unrestricted_fs_allows_cross_dir_tools_and_protects_control_files() {
     let outline_out = tools.code_outline(CodeOutlineArgs {
         subpath: Some(external.display().to_string()),
         max_files: Some(10),
+        ..Default::default()
     });
     assert!(outline_out.contains("pub fn ext_hello"), "{outline_out}");
 
@@ -805,8 +808,10 @@ async fn unrestricted_fs_allows_cross_dir_tools_and_protects_control_files() {
                     expect: Some(1),
                     expected_sha256: None,
                     create: false,
+                    ..Default::default()
                 }],
                 verify: None,
+                ..Default::default()
             },
             CancellationToken::new(),
         )
@@ -824,8 +829,10 @@ async fn unrestricted_fs_allows_cross_dir_tools_and_protects_control_files() {
                     expect: Some(1),
                     expected_sha256: None,
                     create: false,
+                    ..Default::default()
                 }],
                 verify: None,
+                ..Default::default()
             },
             CancellationToken::new(),
         )

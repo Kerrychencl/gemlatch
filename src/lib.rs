@@ -11,6 +11,7 @@ pub mod install_rule;
 pub mod local_http;
 pub mod local_request;
 pub mod metrics;
+pub(crate) mod outliners;
 mod preflight;
 pub mod process;
 mod read_output;

@@ -1184,6 +1184,7 @@ impl AgentTools {
                 CodeOutlineArgs {
                     subpath: Some(subpath.to_owned()),
                     max_files: Some(24),
+                    ..Default::default()
                 },
                 cancel,
             )?;

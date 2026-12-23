@@ -42,8 +42,10 @@ async fn interrupted_restore_blocks_mutation_but_allows_explicit_compensation() 
             expect: None,
             expected_sha256: None,
             create: false,
+            ..Default::default()
         }],
         verify: None,
+        ..Default::default()
     };
     let patch = tools.safe_patch(edit(), CancellationToken::new()).await;
     let scoped = tools

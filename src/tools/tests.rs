@@ -83,8 +83,10 @@ mod mcp_tests {
                             expect: None,
                             expected_sha256: None,
                             create: false,
+                            ..Default::default()
                         }],
                         verify: Some("git_readonly".into()),
+                        ..Default::default()
                     },
                     CancellationToken::new(),
                 )
@@ -442,6 +444,7 @@ mod mcp_tests {
                                 expect: None,
                                 expected_sha256: None,
                                 create: false,
+                                ..Default::default()
                             },
                             PatchEdit {
                                 path: "new.txt".into(),
@@ -450,9 +453,11 @@ mod mcp_tests {
                                 expect: None,
                                 expected_sha256: None,
                                 create: true,
+                                ..Default::default()
                             },
                         ],
                         verify: None,
+                        ..Default::default()
                     },
                     cancel.clone(),
                 )
@@ -536,8 +541,10 @@ mod mcp_tests {
                         expect: None,
                         expected_sha256: None,
                         create: false,
+                        ..Default::default()
                     }],
                     verify: None,
+                    ..Default::default()
                 },
                 cancel,
             )
@@ -1103,8 +1110,10 @@ mod mcp_tests {
                         expect: None,
                         expected_sha256: None,
                         create: true,
+                        ..Default::default()
                     }],
                     verify: None,
+                    ..Default::default()
                 },
                 cancel.clone(),
             )
@@ -1389,8 +1398,10 @@ mod mcp_tests {
                         expect: None,
                         expected_sha256: None,
                         create: false,
+                        ..Default::default()
                     }],
                     verify: None,
+                    ..Default::default()
                 },
                 cancel.clone(),
             )
@@ -1411,8 +1422,10 @@ mod mcp_tests {
                         expect: None,
                         expected_sha256: None,
                         create: true,
+                        ..Default::default()
                     }],
                     verify: None,
+                    ..Default::default()
                 },
                 cancel,
             )
