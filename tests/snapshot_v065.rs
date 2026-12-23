@@ -65,6 +65,7 @@ async fn interrupted_restore_blocks_mutation_but_allows_explicit_compensation() 
                 subpath: None,
                 shell: None,
                 timeout_ms: Some(1000),
+                ..Default::default()
             },
             CancellationToken::new(),
         )

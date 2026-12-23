@@ -219,6 +219,7 @@ async fn redaction_keeps_tool_json_and_gateway_key_out_of_audit_and_tasks() {
                 subpath: None,
                 shell: None,
                 timeout_ms: None,
+                ..Default::default()
             },
             CancellationToken::new(),
         )
@@ -619,8 +620,11 @@ async fn shell_exec_is_safe_by_default_and_opt_in_exposes_it() {
     let (_workspace, tools) = Workspace::new(None);
     assert!(!tools.allow_shell_exec());
     let safe = tool_definitions(false);
-    assert_eq!(safe.len(), 9);
-    assert!(safe.iter().all(|tool| tool.name != "shell_exec"));
+    assert_eq!(safe.len(), 11);
+    assert!(
+        safe.iter()
+            .all(|tool| tool.name != "shell_exec" && tool.name != "shell_task")
+    );
     let output = tools
         .shell_exec(
             ShellExecArgs {
@@ -628,16 +632,22 @@ async fn shell_exec_is_safe_by_default_and_opt_in_exposes_it() {
                 subpath: None,
                 shell: None,
                 timeout_ms: Some(1_000),
+                ..Default::default()
             },
             CancellationToken::new(),
         )
         .await;
     assert!(output.contains("disabled"), "{output}");
-    assert_eq!(tool_definitions(true).len(), 10);
+    assert_eq!(tool_definitions(true).len(), 13);
     assert!(
         tool_definitions(true)
             .iter()
             .any(|tool| tool.name == "shell_exec")
+    );
+    assert!(
+        tool_definitions(true)
+            .iter()
+            .any(|tool| tool.name == "shell_task")
     );
 }
 
@@ -671,6 +681,7 @@ async fn shell_tool_returns_json_and_persists_audit_on_success_failure_timeout()
                     subpath: Some("中文目录".into()),
                     shell: Some(shell),
                     timeout_ms: Some(timeout),
+                    ..Default::default()
                 },
                 CancellationToken::new(),
             )
