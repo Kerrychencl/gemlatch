@@ -191,9 +191,11 @@ fn health_names_match_loopback_mcp_tools_for_all_startup_capabilities() {
         "code_outline",
         "code_search",
         "code_context",
+        "batch_search",
         "batch_read",
-        "safe_patch",
         "git_diff",
+        "run_checks",
+        "safe_patch",
         "scoped_exec",
         "rollback_last",
     ];
@@ -232,6 +234,7 @@ fn health_names_match_loopback_mcp_tools_for_all_startup_capabilities() {
         }
         if shell {
             expected.insert("shell_exec");
+            expected.insert("shell_task");
         }
         if image {
             expected.insert("read_image");
