@@ -192,7 +192,7 @@ async fn trailing_ws_fallback_tolerates_trailing_ws_but_keeps_leading_indent_str
     let out = tools
         .safe_patch(
             SafePatchArgs {
-                edits: vec![edit("dup.txt", "item", "ITEM")],
+                edits: vec![edit("dup.txt", "item\n", "ITEM\n")],
                 ..Default::default()
             },
             CancellationToken::new(),
@@ -422,7 +422,7 @@ async fn zero_match_diagnostics_redact_toml_and_rs_secrets_and_bound_snippets() 
         let padding = "x".repeat(200);
         if line_no == 15 {
             long_content.push_str(&format!(
-                "fn unique_target_marker_function_alpha() {{ /* {padding} */ }}\n"
+                "pub fn unique_target_marker(ctx: Context) {{ /* {padding} */ }}\n"
             ));
         } else {
             long_content.push_str(&format!("// filler line {line_no:02} {padding}\n"));
@@ -434,7 +434,7 @@ async fn zero_match_diagnostics_redact_toml_and_rs_secrets_and_bound_snippets() 
             SafePatchArgs {
                 edits: vec![edit(
                     "long_lines.txt",
-                    "fn unique_target_marker_function_alpha() { /* mismatch */ }",
+                    "pub fn unique_target_marker(ctx: Context) { /* mismatch */ }",
                     "fn updated() {}",
                 )],
                 ..Default::default()
