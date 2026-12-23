@@ -55,13 +55,22 @@ fn tool_manifest_is_safe_by_default_eight_tools() {
     let (_temp, tools) = workspace();
     assert!(!tools.allow_shell_exec());
     let definitions = tool_definitions(false);
-    assert_eq!(definitions.len(), 9);
-    assert!(definitions.iter().all(|tool| tool.name != "shell_exec"));
-    assert_eq!(tool_definitions(true).len(), 10);
+    assert_eq!(definitions.len(), 11);
+    assert!(
+        definitions
+            .iter()
+            .all(|tool| tool.name != "shell_exec" && tool.name != "shell_task")
+    );
+    assert_eq!(tool_definitions(true).len(), 13);
     assert!(
         tool_definitions(true)
             .iter()
             .any(|tool| tool.name == "shell_exec")
+    );
+    assert!(
+        tool_definitions(true)
+            .iter()
+            .any(|tool| tool.name == "shell_task")
     );
 }
 
@@ -75,6 +84,7 @@ async fn shell_exec_disabled_by_default_returns_error_without_executing() {
                 subpath: None,
                 shell: None,
                 timeout_ms: Some(1_000),
+                ..Default::default()
             },
             CancellationToken::new(),
         )
@@ -91,7 +101,7 @@ async fn shell_exec_opted_in_via_allowlist_config() {
     fs::write(&allowlist, source).unwrap();
     let tools = AgentTools::new(temp.path(), allowlist).unwrap();
     assert!(tools.allow_shell_exec());
-    assert_eq!(tool_definitions(tools.allow_shell_exec()).len(), 10);
+    assert_eq!(tool_definitions(tools.allow_shell_exec()).len(), 13);
 }
 
 fn patch(path: &str, old_str: &str, new_str: &str) -> PatchEdit {
@@ -102,6 +112,7 @@ fn patch(path: &str, old_str: &str, new_str: &str) -> PatchEdit {
         expect: None,
         expected_sha256: None,
         create: false,
+        ..Default::default()
     }
 }
 
@@ -113,6 +124,7 @@ fn create_patch(path: &str, new_str: &str) -> PatchEdit {
         expect: None,
         expected_sha256: None,
         create: true,
+        ..Default::default()
     }
 }
 
@@ -240,6 +252,7 @@ fn outline_extracts_ast_signatures_lines_nested_items_but_not_bodies() {
     let result = tools.code_outline(CodeOutlineArgs {
         subpath: Some("src/good.rs".into()),
         max_files: None,
+        ..Default::default()
     });
     for expected in [
         "src/good.rs: L1-L6 pub mod nested",
@@ -467,6 +480,7 @@ async fn patch_preflight_refuses_duplicate_matches_and_invalid_paths_without_any
                     patch("b.rs", "same", "changed"),
                 ],
                 verify: None,
+                ..Default::default()
             },
             CancellationToken::new(),
         )
@@ -493,6 +507,7 @@ async fn patch_preflight_refuses_duplicate_matches_and_invalid_paths_without_any
                         patch(bad_path, "x", "y"),
                     ],
                     verify: None,
+                    ..Default::default()
                 },
                 CancellationToken::new(),
             )
@@ -516,6 +531,7 @@ async fn patch_runs_real_cargo_check_persists_diff_and_rollback_restores_exact_o
             SafePatchArgs {
                 edits: vec![patch("src/lib.rs", "{ 1 }", "{ 2 }")],
                 verify: Some("cargo_check".into()),
+                ..Default::default()
             },
             CancellationToken::new(),
         )
@@ -567,6 +583,7 @@ async fn verify_failure_is_returned_and_ledgered_without_silent_rollback() {
             SafePatchArgs {
                 edits: vec![patch("src/lib.rs", "{ 1 }", "{ missing_symbol }")],
                 verify: Some("cargo_check".into()),
+                ..Default::default()
             },
             CancellationToken::new(),
         )
@@ -626,6 +643,7 @@ async fn git_readonly_verify_returns_diff_snapshot_ledger_and_rollback() {
             SafePatchArgs {
                 edits: vec![patch("dup_fixture.txt", "DUP", "REPLACED")],
                 verify: Some("git_readonly".into()),
+                ..Default::default()
             },
             CancellationToken::new(),
         )
@@ -642,6 +660,7 @@ async fn git_readonly_verify_returns_diff_snapshot_ledger_and_rollback() {
             SafePatchArgs {
                 edits: vec![patch("dup_fixture.txt", "UNIQUE", "PATCHED")],
                 verify: Some("git_readonly".into()),
+                ..Default::default()
             },
             CancellationToken::new(),
         )
@@ -703,6 +722,7 @@ async fn custom_readonly_verify_and_large_diff_keep_verification_footer_visible(
             SafePatchArgs {
                 edits: vec![patch("large.txt", &original, &updated)],
                 verify: Some("rust_version".into()),
+                ..Default::default()
             },
             CancellationToken::new(),
         )
@@ -735,6 +755,7 @@ async fn verify_authorization_is_checked_before_writing_and_cancel_before_patch_
                 SafePatchArgs {
                     edits: vec![patch("file.rs", "old", "new")],
                     verify: Some(preset.into()),
+                    ..Default::default()
                 },
                 CancellationToken::new(),
             )
@@ -753,6 +774,7 @@ async fn verify_authorization_is_checked_before_writing_and_cancel_before_patch_
             SafePatchArgs {
                 edits: vec![patch("file.rs", "old", "new")],
                 verify: None,
+                ..Default::default()
             },
             cancel,
         )
@@ -773,6 +795,7 @@ async fn failed_ledger_commit_compensates_every_written_file() {
             SafePatchArgs {
                 edits: vec![patch("a.rs", "old", "new"), patch("b.rs", "old", "new")],
                 verify: None,
+                ..Default::default()
             },
             CancellationToken::new(),
         )
@@ -806,6 +829,7 @@ async fn same_file_edits_are_sequential_and_multi_file_rollback_is_exact() {
                     patch("b.txt", "原始", "修改"),
                 ],
                 verify: None,
+                ..Default::default()
             },
             CancellationToken::new(),
         )
@@ -839,6 +863,7 @@ async fn concurrent_patches_are_serialized_and_only_one_can_match_the_original()
         SafePatchArgs {
             edits: vec![patch("a.rs", "old", "first")],
             verify: None,
+            ..Default::default()
         },
         CancellationToken::new(),
     );
@@ -846,6 +871,7 @@ async fn concurrent_patches_are_serialized_and_only_one_can_match_the_original()
         SafePatchArgs {
             edits: vec![patch("a.rs", "old", "second")],
             verify: None,
+            ..Default::default()
         },
         CancellationToken::new(),
     );
@@ -1123,6 +1149,7 @@ async fn safe_patch_creates_nested_and_empty_files_with_verify_and_rollback() {
                     ),
                 ],
                 verify: Some("cargo_check".into()),
+                ..Default::default()
             },
             CancellationToken::new(),
         )
@@ -1195,6 +1222,7 @@ async fn safe_patch_create_rejects_existing_invalid_and_protected_paths() {
             SafePatchArgs {
                 edits: vec![create_patch("existing.txt", "overwrite\n")],
                 verify: None,
+                ..Default::default()
             },
             CancellationToken::new(),
         )
@@ -1211,6 +1239,7 @@ async fn safe_patch_create_rejects_existing_invalid_and_protected_paths() {
             SafePatchArgs {
                 edits: vec![create_patch("existing_dir", "nope\n")],
                 verify: None,
+                ..Default::default()
             },
             CancellationToken::new(),
         )
@@ -1229,8 +1258,10 @@ async fn safe_patch_create_rejects_existing_invalid_and_protected_paths() {
                     expect: None,
                     expected_sha256: None,
                     create: true,
+                    ..Default::default()
                 }],
                 verify: None,
+                ..Default::default()
             },
             CancellationToken::new(),
         )
@@ -1248,8 +1279,10 @@ async fn safe_patch_create_rejects_existing_invalid_and_protected_paths() {
                     expect: Some(1),
                     expected_sha256: None,
                     create: true,
+                    ..Default::default()
                 }],
                 verify: None,
+                ..Default::default()
             },
             CancellationToken::new(),
         )
@@ -1266,6 +1299,7 @@ async fn safe_patch_create_rejects_existing_invalid_and_protected_paths() {
                     create_patch("dup_create.txt", "second\n"),
                 ],
                 verify: None,
+                ..Default::default()
             },
             CancellationToken::new(),
         )
@@ -1292,6 +1326,7 @@ async fn safe_patch_create_rejects_existing_invalid_and_protected_paths() {
                 SafePatchArgs {
                     edits: vec![create_patch(bad_path, "nope\n")],
                     verify: None,
+                    ..Default::default()
                 },
                 CancellationToken::new(),
             )
@@ -1316,6 +1351,7 @@ async fn failed_ledger_commit_compensates_created_and_modified_files() {
                     patch("a.rs", "old", "new"),
                 ],
                 verify: None,
+                ..Default::default()
             },
             CancellationToken::new(),
         )

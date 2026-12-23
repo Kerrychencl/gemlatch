@@ -855,6 +855,11 @@ impl AgentTools {
             Shell::Cmd => "cmd",
             Shell::Sh => "sh",
         };
+        if let Some(raw_hold_ms) = args.background_hold_ms {
+            return self
+                .shell_exec_with_smart_hold(args, shell, shell_name, raw_hold_ms, cancel)
+                .await;
+        }
         let mut result = crate::shell::execute_configured(
             &self.sandbox,
             &args.command,
@@ -892,8 +897,21 @@ impl AgentTools {
             .map_err(poisoned)?
             .record_command(record)
             .err();
+        let exit_code = result.as_ref().ok().and_then(|r| r.exit_code);
         let mut value = match result {
-            Ok(result) => serde_json::to_value(result)?,
+            Ok(result) => {
+                let mut value = serde_json::to_value(result)?;
+                if args.compact {
+                    hits += super::shell_tasks::compact_process_json(
+                        &mut value,
+                        &args.command,
+                        exit_code,
+                        &self.redactor,
+                        kind,
+                    );
+                }
+                value
+            }
             Err(error) => {
                 let (error, count) = self.redactor.redact_counted(kind, &error.to_string());
                 hits += count;
@@ -903,6 +921,148 @@ impl AgentTools {
         if let Some(error) = ledger_error {
             value["ledger_error"] = serde_json::Value::String(error.to_string());
         }
+        Ok(json_with_count(value, hits))
+    }
+
+    async fn shell_exec_with_smart_hold(
+        &self,
+        args: ShellExecArgs,
+        shell: Shell,
+        shell_name: &'static str,
+        raw_hold_ms: u64,
+        cancel: CancellationToken,
+    ) -> ToolResult<String> {
+        let hold_ms = raw_hold_ms.clamp(1, super::shell_tasks::MAX_SMART_HOLD_MS);
+        let kind = text_kind_for_command(&args.command);
+        let (command_redacted, mut hits) = self.redactor.redact_counted(kind, &args.command);
+        let subpath_redacted = self
+            .redactor
+            .redact(TextKind::Source, args.subpath.as_deref().unwrap_or("."));
+
+        // Validate arguments and cwd upfront before entering the background task table.
+        if args.command.trim().is_empty() {
+            return Err(problem("command must not be empty"));
+        }
+        if args.command.contains('\0') {
+            return Err(problem("command must not contain NUL"));
+        }
+        if args.timeout_ms == Some(0) {
+            return Err(problem("timeout_ms must be positive"));
+        }
+        crate::shell::resolve_cwd_with_sandbox(&self.sandbox, args.subpath.as_deref())?;
+
+        let entry = self
+            .shell_tasks
+            .spawn_job(super::shell_tasks::SpawnShellJobSpec {
+                sandbox: self.sandbox.clone(),
+                raw_command: args.command.clone(),
+                command_redacted: command_redacted.clone(),
+                command_kind: kind,
+                raw_subpath: args.subpath.clone(),
+                subpath_redacted: subpath_redacted.clone(),
+                shell,
+                shell_name,
+                timeout_ms: args.timeout_ms,
+                cargo_target_dir: self.cargo_target_dir.clone(),
+                redactor: self.redactor.clone(),
+                initial_redacted_hits: hits,
+            })
+            .map_err(problem)?;
+
+        enum HoldOutcome {
+            Cancelled,
+            Finished,
+            TimedOut,
+        }
+
+        let mut done_rx = entry.subscribe_done();
+        let outcome = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => HoldOutcome::Cancelled,
+            done = super::shell_tasks::wait_until_done(&mut done_rx) => {
+                if done {
+                    HoldOutcome::Finished
+                } else {
+                    HoldOutcome::TimedOut
+                }
+            }
+            _ = tokio::time::sleep(std::time::Duration::from_millis(hold_ms)) => {
+                HoldOutcome::TimedOut
+            }
+        };
+
+        let completed_in_hold = match outcome {
+            HoldOutcome::Cancelled => {
+                self.shell_tasks.cancel_and_remove(&entry.job_id).await;
+                return Err(problem("execution was cancelled"));
+            }
+            HoldOutcome::Finished => true,
+            HoldOutcome::TimedOut => false,
+        };
+
+        if completed_in_hold
+            && let Some(finished) = self.shell_tasks.take_if_finished(&entry.job_id)
+        {
+            hits = finished.redacted_secrets;
+            let record = CommandRecord {
+                command: command_redacted,
+                subpath: subpath_redacted,
+                shell: shell_name.into(),
+                timestamp: String::new(),
+                duration_ms: finished.duration_ms,
+                exit_code: finished.output.as_ref().and_then(|out| out.exit_code),
+                timed_out: finished.status == super::shell_tasks::ShellJobStatus::TimedOut,
+                cancelled: finished.status == super::shell_tasks::ShellJobStatus::Cancelled,
+                error: finished.error.clone(),
+            };
+            let ledger_error = self
+                .ledger
+                .lock()
+                .map_err(poisoned)?
+                .record_command(record)
+                .err();
+            let mut value = match finished.output {
+                Some(output) => {
+                    let exit_code = output.exit_code;
+                    let mut value = serde_json::to_value(output)?;
+                    if args.compact {
+                        hits += super::shell_tasks::compact_process_json(
+                            &mut value,
+                            &entry.command_redacted,
+                            exit_code,
+                            &self.redactor,
+                            kind,
+                        );
+                    }
+                    value
+                }
+                None => serde_json::json!({
+                    "error": finished.error.unwrap_or_else(|| "shell execution failed".to_owned())
+                }),
+            };
+            if let Some(error) = ledger_error {
+                value["ledger_error"] = serde_json::Value::String(error.to_string());
+            }
+            return Ok(json_with_count(value, hits));
+        }
+
+        // Still running after Smart Hold expired: promote to background and release
+        // the mutation lock when this call returns.
+        let job_id = &entry.job_id;
+        let value = serde_json::json!({
+            "backgrounded": true,
+            "job_id": job_id,
+            "status": super::shell_tasks::ShellJobStatus::Running,
+            "command": command_redacted,
+            "subpath": subpath_redacted,
+            "shell": shell_name,
+            "started_at": entry.started_at,
+            "held_ms": hold_ms,
+            "elapsed_ms": entry.elapsed_ms(),
+            "message": format!(
+                "Command is still running in the background after holding {hold_ms}ms. Poll with shell_task(action=\"status\", job_id=\"{job_id}\", wait_ms=45000) or cancel with shell_task(action=\"cancel\", job_id=\"{job_id}\")."
+            ),
+        });
         Ok(json_with_count(value, hits))
     }
 

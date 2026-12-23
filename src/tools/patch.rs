@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::fs::{self, Permissions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -9,10 +10,11 @@ use tokio_util::sync::CancellationToken;
 
 use super::args::{PatchEdit, RollbackLastArgs, SafePatchArgs};
 use super::helpers::{bounded, poisoned, problem, read_text, reject_reserved_with_mode};
+use super::patch_match::{MatchEditRequest, MatchOutcome, apply_edit};
 use super::{AgentTools, MAX_FILE_BYTES, MUTATION_RESPONSE_BYTES, ToolError, ToolResult, ToolText};
 use crate::guard::truncate_utf8;
 use crate::read_output::sha256_hex;
-use crate::redact::{TextKind, introduces_placeholder};
+use crate::redact::{TextKind, introduces_placeholder, text_kind_for_path};
 use crate::sandbox::SandboxPath;
 use crate::write_fence::{WriteFence, normalize_relative};
 
@@ -53,13 +55,40 @@ impl AgentTools {
         if let Some(fence) = &task_fence {
             fences.push(fence);
         }
-        let (
-            snapshot_id,
-            ToolText {
-                text: diff,
-                mut redacted,
+        let outcome = self.execute_patch(
+            args.edits,
+            PatchMode {
+                dry_run: args.dry_run,
+                best_effort: args.best_effort,
             },
-        ) = self.commit_patch(args.edits, &fences, &cancel)?;
+            &fences,
+            &cancel,
+        )?;
+        let skipped_block = format_skipped_block(&outcome.skipped, 10 * 1024);
+        if args.dry_run {
+            let header = if outcome.has_changes {
+                "[DRY RUN]\n"
+            } else {
+                "[DRY RUN]\n[NO CHANGES]\n"
+            };
+            let verify_note = if args.verify.is_some() {
+                "\n[verify skipped in dry_run]\n"
+            } else {
+                ""
+            };
+            let budget = MUTATION_RESPONSE_BYTES
+                .saturating_sub(header.len() + skipped_block.len() + verify_note.len());
+            return Ok(ToolText {
+                text: format!(
+                    "{header}{skipped_block}{}{verify_note}",
+                    truncate_utf8(&outcome.diff, budget, "\n[diff truncated; narrow edits]")
+                ),
+                redacted: outcome.redacted,
+            });
+        }
+        let snapshot_id = outcome.snapshot_id;
+        let diff = outcome.diff;
+        let mut redacted = outcome.redacted;
         let mut verify_failed = false;
         let mut suffix = String::new();
         if let Some(preset) = &args.verify {
@@ -156,216 +185,354 @@ impl AgentTools {
         let (suffix, hits) = self.redactor.redact_counted(TextKind::Output, &suffix);
         redacted += hits;
         let suffix = truncate_utf8(&suffix, 20 * 1024, "\n[verification output truncated]");
-        let budget =
-            MUTATION_RESPONSE_BYTES.saturating_sub(header.len() + suffix.len() + guidance.len());
+        let budget = MUTATION_RESPONSE_BYTES
+            .saturating_sub(header.len() + skipped_block.len() + suffix.len() + guidance.len());
         Ok(ToolText {
             text: format!(
-                "{header}{}{suffix}{guidance}",
+                "{header}{skipped_block}{}{suffix}{guidance}",
                 truncate_utf8(&diff, budget, "\n[diff truncated; narrow edits]")
             ),
             redacted,
         })
     }
 
-    fn commit_patch(
+    fn execute_patch(
+        &self,
+        edits: Vec<PatchEdit>,
+        mode: PatchMode,
+        fences: &[&WriteFence],
+        cancel: &CancellationToken,
+    ) -> ToolResult<PatchOutcome> {
+        if edits.is_empty() {
+            return Err(problem("safe_patch requires at least one edit"));
+        }
+        let PlanResult {
+            mut files,
+            skipped,
+            mut redacted,
+        } = if mode.best_effort {
+            self.plan_best_effort(edits, fences, cancel)?
+        } else {
+            self.plan_strict(edits, fences, cancel)?
+        };
+        files.retain(|file| !file.existed || file.original != file.updated);
+        let has_changes = !files.is_empty();
+        if mode.dry_run {
+            let (diff_output, _) = self.render_patch_diffs(&files, cancel, false)?;
+            redacted += diff_output.redacted;
+            return Ok(PatchOutcome {
+                snapshot_id: None,
+                diff: diff_output.text,
+                skipped,
+                redacted,
+                has_changes,
+            });
+        }
+        if files.is_empty() {
+            return Ok(PatchOutcome {
+                snapshot_id: None,
+                diff: String::new(),
+                skipped,
+                redacted,
+                has_changes: false,
+            });
+        }
+        let (snapshot_id, diff_output) = self.commit_prepared_files(files, cancel)?;
+        redacted += diff_output.redacted;
+        Ok(PatchOutcome {
+            snapshot_id: Some(snapshot_id),
+            diff: diff_output.text,
+            skipped,
+            redacted,
+            has_changes: true,
+        })
+    }
+
+    fn plan_strict(
         &self,
         edits: Vec<PatchEdit>,
         fences: &[&WriteFence],
         cancel: &CancellationToken,
-    ) -> ToolResult<(Option<String>, ToolText)> {
-        if edits.is_empty() {
-            return Err(problem("safe_patch requires at least one edit"));
-        }
+    ) -> ToolResult<PlanResult> {
         let mut files: Vec<PreparedFile> = Vec::new();
         let mut indices = BTreeMap::new();
+        let mut redacted = 0usize;
         // Phase 1: all counts and paths are checked in memory, sequentially for
         // edits to the same file. No snapshots/temp files/ledger writes here.
         for edit in edits {
             if cancel.is_cancelled() {
                 return Err(problem("patch cancelled; no files changed"));
             }
-            if introduces_placeholder(&edit.old_str, &edit.new_str) {
-                return Err(problem(
-                    "safe_patch cannot write back redaction placeholders; no files changed",
-                ));
+            if let Err(error) =
+                self.apply_edit_to_state(edit, &mut files, &mut indices, fences, &mut redacted)
+            {
+                return Err(problem(error.message));
             }
-            if let Some(expected) = &edit.expected_sha256 {
-                if edit.create {
-                    return Err(problem(
-                        "expected_sha256 cannot be combined with create=true",
-                    ));
-                }
-                if !(8..=64).contains(&expected.len())
-                    || !expected.bytes().all(|b| b.is_ascii_hexdigit())
-                {
-                    return Err(problem(
-                        "expected_sha256 must be an 8–64 digit hexadecimal prefix",
-                    ));
+        }
+        Ok(PlanResult {
+            files,
+            skipped: Vec::new(),
+            redacted,
+        })
+    }
+
+    fn plan_best_effort(
+        &self,
+        edits: Vec<PatchEdit>,
+        fences: &[&WriteFence],
+        cancel: &CancellationToken,
+    ) -> ToolResult<PlanResult> {
+        let mut bucket_order: Vec<PathBuf> = Vec::new();
+        let mut buckets: BTreeMap<PathBuf, Vec<PatchEdit>> = BTreeMap::new();
+        let mut skipped = Vec::new();
+        let mut redacted = 0usize;
+
+        for edit in edits {
+            if cancel.is_cancelled() {
+                return Err(problem("patch cancelled; no files changed"));
+            }
+            match self.resolve_bucket_key(&edit.path) {
+                Ok(key) => match buckets.entry(key) {
+                    Entry::Vacant(slot) => {
+                        bucket_order.push(slot.key().clone());
+                        slot.insert(vec![edit]);
+                    }
+                    Entry::Occupied(mut slot) => {
+                        slot.get_mut().push(edit);
+                    }
+                },
+                Err(error) => {
+                    let notice = self.format_skipped_notice(
+                        &edit.path,
+                        None,
+                        &EditApplyError::unredacted(error),
+                        &mut redacted,
+                    );
+                    skipped.push(notice);
                 }
             }
-            if edit.create {
-                if !edit.old_str.is_empty() {
-                    return Err(problem("create=true requires empty old_str"));
+        }
+
+        let mut files = Vec::new();
+        let mut valid_files = 0usize;
+        for key in bucket_order {
+            if cancel.is_cancelled() {
+                return Err(problem("patch cancelled; no files changed"));
+            }
+            let Some(file_edits) = buckets.remove(&key) else {
+                continue;
+            };
+            let mut local_files = Vec::new();
+            let mut local_indices = BTreeMap::new();
+            let mut local_hits = 0usize;
+            let mut bucket_error: Option<(String, EditApplyError)> = None;
+            for edit in file_edits {
+                let edit_path = edit.path.clone();
+                if let Err(error) = self.apply_edit_to_state(
+                    edit,
+                    &mut local_files,
+                    &mut local_indices,
+                    fences,
+                    &mut local_hits,
+                ) {
+                    bucket_error = Some((edit_path, error));
+                    break;
                 }
-                if edit.expect.is_some() {
-                    return Err(problem("expect cannot be combined with create=true"));
+            }
+            redacted += local_hits;
+            match bucket_error {
+                None => {
+                    valid_files += local_files.len();
+                    files.extend(local_files);
                 }
-                if edit.new_str.len() as u64 > MAX_FILE_BYTES {
-                    return Err(problem(
-                        "patched file exceeds 8MiB safety limit; no files changed",
-                    ));
+                Some((edit_path, error)) => {
+                    let notice =
+                        self.format_skipped_notice(&edit_path, Some(&key), &error, &mut redacted);
+                    skipped.push(notice);
                 }
-                let path = self.resolve_path_for_create(&edit.path)?;
-                self.check_write_fence(&path, fences)?;
-                let relative = self.relative(&path);
-                if indices.contains_key(&path) {
-                    return Err(problem(format!(
-                        "{relative}: file already staged for creation"
-                    )));
-                }
+            }
+        }
+
+        if valid_files == 0 {
+            return Err(problem(format!(
+                "all edits failed; no files changed\n{}",
+                skipped.join("\n")
+            )));
+        }
+        Ok(PlanResult {
+            files,
+            skipped,
+            redacted,
+        })
+    }
+
+    fn resolve_bucket_key(&self, input: &str) -> ToolResult<PathBuf> {
+        let unrestricted = self.sandbox.is_unrestricted();
+        reject_reserved_with_mode(Path::new(input), unrestricted)?;
+        Ok(self.sandbox.resolve_for_write(input)?)
+    }
+
+    fn format_skipped_notice(
+        &self,
+        raw_path: &str,
+        resolved: Option<&Path>,
+        error: &EditApplyError,
+        redacted_hits: &mut usize,
+    ) -> String {
+        let display = resolved.map_or_else(|| raw_path.to_owned(), |path| self.relative(path));
+        let already_prefixed = error.message.starts_with(&format!("{display}: "))
+            || error
+                .message
+                .starts_with(&format!("[CONFLICT] {display}: "));
+        let raw_notice = if already_prefixed {
+            format!("[SKIPPED EDIT] {}", error.message)
+        } else {
+            format!("[SKIPPED EDIT] {display}: {}", error.message)
+        };
+        if error.redacted {
+            raw_notice
+        } else {
+            let kind = resolved.map_or_else(
+                || text_kind_for_path(Path::new(raw_path)),
+                text_kind_for_path,
+            );
+            let (safe, hits) = self.redactor.redact_counted(kind, &raw_notice);
+            *redacted_hits += hits;
+            safe
+        }
+    }
+
+    fn apply_edit_to_state(
+        &self,
+        edit: PatchEdit,
+        files: &mut Vec<PreparedFile>,
+        indices: &mut BTreeMap<PathBuf, usize>,
+        fences: &[&WriteFence],
+        redacted_hits: &mut usize,
+    ) -> Result<(), EditApplyError> {
+        validate_edit_params(&edit).map_err(EditApplyError::unredacted)?;
+        if edit.create {
+            let path = self
+                .resolve_path_for_create(&edit.path)
+                .map_err(EditApplyError::unredacted)?;
+            self.check_write_fence(&path, fences)
+                .map_err(EditApplyError::unredacted)?;
+            let relative = self.relative(&path);
+            if indices.contains_key(&path) {
+                return Err(EditApplyError::unredacted_msg(format!(
+                    "{relative}: file already staged for creation"
+                )));
+            }
+            let index = files.len();
+            files.push(PreparedFile {
+                path: path.clone(),
+                relative,
+                original: String::new(),
+                updated: edit.new_str,
+                permissions: None,
+                existed: false,
+            });
+            indices.insert(path, index);
+            return Ok(());
+        }
+
+        let path = {
+            let unrestricted = self.sandbox.is_unrestricted();
+            reject_reserved_with_mode(Path::new(&edit.path), unrestricted)
+                .map_err(EditApplyError::unredacted)?;
+            let candidate = self
+                .sandbox
+                .resolve_for_write(&edit.path)
+                .map_err(|error| EditApplyError::unredacted_msg(error.to_string()))?;
+            if indices.contains_key(&candidate) {
+                candidate
+            } else {
+                self.resolve_path(&edit.path)
+                    .map_err(EditApplyError::unredacted)?
+            }
+        };
+        self.check_write_fence(&path, fences)
+            .map_err(EditApplyError::unredacted)?;
+        let index = match indices.get(&path).copied() {
+            Some(index) => index,
+            None => {
+                let original = read_text(&path).map_err(EditApplyError::unredacted)?;
+                let permissions = fs::metadata(&path)
+                    .map_err(|error| EditApplyError::unredacted_msg(error.to_string()))?
+                    .permissions();
                 let index = files.len();
                 files.push(PreparedFile {
                     path: path.clone(),
-                    relative,
-                    original: String::new(),
-                    updated: edit.new_str,
-                    permissions: None,
-                    existed: false,
+                    relative: self.relative(&path),
+                    updated: original.clone(),
+                    original,
+                    permissions: Some(permissions),
+                    existed: true,
                 });
                 indices.insert(path, index);
-                continue;
+                index
             }
-            if edit.old_str.is_empty() {
-                return Err(problem("old_str must not be empty"));
-            }
-            let path = {
-                let unrestricted = self.sandbox.is_unrestricted();
-                reject_reserved_with_mode(Path::new(&edit.path), unrestricted)?;
-                let candidate = self.sandbox.resolve_for_write(&edit.path)?;
-                if indices.contains_key(&candidate) {
-                    candidate
-                } else {
-                    self.resolve_path(&edit.path)?
-                }
-            };
-            self.check_write_fence(&path, fences)?;
-            let index = match indices.get(&path).copied() {
-                Some(index) => index,
-                None => {
-                    let original = read_text(&path)?;
-                    let permissions = fs::metadata(&path)?.permissions();
-                    let index = files.len();
-                    files.push(PreparedFile {
-                        path: path.clone(),
-                        relative: self.relative(&path),
-                        updated: original.clone(),
-                        original,
-                        permissions: Some(permissions),
-                        existed: true,
-                    });
-                    indices.insert(path, index);
-                    index
-                }
-            };
-            let file = &mut files[index];
-            if let Some(expected) = &edit.expected_sha256 {
-                let actual = sha256_hex(file.original.as_bytes());
-                if !actual.starts_with(&expected.to_ascii_lowercase()) {
-                    return Err(problem(format!(
-                        "[CONFLICT] {}: file changed since read (expected {expected}, actual {actual}); re-read before patching",
-                        file.relative
-                    )));
-                }
-            }
-            let mut matches = Vec::with_capacity(20);
-            let mut count = 0usize;
-            for (offset, _) in file.updated.match_indices(&edit.old_str) {
-                if count < 20 {
-                    matches.push(offset);
-                }
-                count += 1;
-            }
-            let expected = edit.expect.unwrap_or(1);
-            if count != expected {
-                let lines = matches
-                    .iter()
-                    .take(20)
-                    .map(|&offset| {
-                        (file.updated[..offset]
-                            .bytes()
-                            .filter(|byte| *byte == b'\n')
-                            .count()
-                            + 1)
-                        .to_string()
-                    })
-                    .collect::<Vec<_>>();
-                return Err(problem(format!(
-                    "{}: expected {expected} matches, actual {}; lines: [{}]{}; no files changed",
-                    file.relative,
-                    count,
-                    lines.join(", "),
-                    if count > 20 { " (first 20)" } else { "" }
+        };
+        let file = &mut files[index];
+        if let Some(expected) = &edit.expected_sha256 {
+            let actual = sha256_hex(file.original.as_bytes());
+            if !actual.starts_with(&expected.to_ascii_lowercase()) {
+                return Err(EditApplyError::unredacted_msg(format!(
+                    "[CONFLICT] {}: file changed since read (expected {expected}, actual {actual}); re-read before patching",
+                    file.relative
                 )));
             }
-            let unchanged = file.updated.len() - count * edit.old_str.len();
-            let size = count
-                .checked_mul(edit.new_str.len())
-                .and_then(|n| n.checked_add(unchanged));
-            if size.is_none_or(|n| n as u64 > MAX_FILE_BYTES) {
-                return Err(problem(
-                    "patched file exceeds 8MiB safety limit; no files changed",
-                ));
+        }
+        let expected = edit.expect.unwrap_or(1);
+        match apply_edit(&MatchEditRequest {
+            content: &file.updated,
+            old_str: &edit.old_str,
+            new_str: &edit.new_str,
+            expect: expected,
+            start_line: edit.start_line,
+            end_line: edit.end_line,
+            max_file_bytes: MAX_FILE_BYTES,
+            relative: &file.relative,
+            text_kind: text_kind_for_path(&file.path),
+            redactor: &self.redactor,
+        }) {
+            MatchOutcome::Applied(updated) => {
+                file.updated = updated;
+                Ok(())
             }
-            file.updated = file.updated.replace(&edit.old_str, &edit.new_str);
-        }
-        files.retain(|file| !file.existed || file.original != file.updated);
-        if files.is_empty() {
-            return Ok((
-                None,
-                ToolText {
-                    text: String::new(),
-                    redacted: 0,
-                },
-            ));
-        }
-        ensure_unchanged(&self.sandbox, &files)?;
-        if cancel.is_cancelled() {
-            return Err(problem("patch cancelled; no files changed"));
-        }
-        let paths = files
-            .iter()
-            .map(|file| file.path.clone())
-            .collect::<Vec<_>>();
-        let mut staged = Vec::with_capacity(files.len());
-        for file in &files {
-            if !file.existed {
-                let parent = file.path.parent().ok_or_else(|| {
-                    problem(format!("missing parent directory for {}", file.relative))
-                })?;
-                fs::create_dir_all(parent)?;
-                if self.sandbox.resolve_for_write(&file.path)? != file.path {
-                    return Err(problem(format!(
-                        "{} parent changed to unsafe path during staging",
-                        file.relative
-                    )));
-                }
+            MatchOutcome::Mismatch {
+                message,
+                redacted_hits: hits,
+            } => {
+                *redacted_hits += hits;
+                Err(EditApplyError {
+                    message,
+                    redacted: true,
+                })
             }
-            staged.push(stage_text(
-                &file.path,
-                &file.updated,
-                file.permissions.as_ref(),
-            )?);
+            MatchOutcome::TooLarge => Err(EditApplyError::unredacted_msg(
+                "patched file exceeds 8MiB safety limit; no files changed".to_owned(),
+            )),
         }
+    }
+
+    fn render_patch_diffs(
+        &self,
+        files: &[PreparedFile],
+        cancel: &CancellationToken,
+        include_records: bool,
+    ) -> ToolResult<(ToolText, Vec<(String, String)>)> {
         let mut response = ToolText {
             text: String::new(),
             redacted: 0,
         };
-        let mut records = Vec::with_capacity(files.len());
+        let mut records = Vec::with_capacity(if include_records { files.len() } else { 0 });
         for (index, file) in files.iter().enumerate() {
             if cancel.is_cancelled() {
                 return Err(problem("patch cancelled; no files changed"));
             }
-            let keep = index >= files.len().saturating_sub(crate::state::RECENT_LIMIT);
+            let keep =
+                include_records && index >= files.len().saturating_sub(crate::state::RECENT_LIMIT);
             let mut record = String::new();
             if keep || response.text.len() <= MUTATION_RESPONSE_BYTES {
                 let (old_text, old_header) = if file.existed {
@@ -395,8 +562,47 @@ impl AgentTools {
                     record = truncate_utf8(&diff, 32768, "\n[diff truncated]");
                 }
             }
-            records.push((file.relative.clone(), record));
+            if include_records {
+                records.push((file.relative.clone(), record));
+            }
         }
+        Ok((response, records))
+    }
+
+    fn commit_prepared_files(
+        &self,
+        files: Vec<PreparedFile>,
+        cancel: &CancellationToken,
+    ) -> ToolResult<(String, ToolText)> {
+        ensure_unchanged(&self.sandbox, &files)?;
+        if cancel.is_cancelled() {
+            return Err(problem("patch cancelled; no files changed"));
+        }
+        let paths = files
+            .iter()
+            .map(|file| file.path.clone())
+            .collect::<Vec<_>>();
+        let mut staged = Vec::with_capacity(files.len());
+        for file in &files {
+            if !file.existed {
+                let parent = file.path.parent().ok_or_else(|| {
+                    problem(format!("missing parent directory for {}", file.relative))
+                })?;
+                fs::create_dir_all(parent)?;
+                if self.sandbox.resolve_for_write(&file.path)? != file.path {
+                    return Err(problem(format!(
+                        "{} parent changed to unsafe path during staging",
+                        file.relative
+                    )));
+                }
+            }
+            staged.push(stage_text(
+                &file.path,
+                &file.updated,
+                file.permissions.as_ref(),
+            )?);
+        }
+        let (response, records) = self.render_patch_diffs(&files, cancel, true)?;
         ensure_unchanged(&self.sandbox, &files)?;
         let mut transaction = self.snapshots.begin_patch(&paths, &staged)?;
         let snapshot_id = transaction.id().to_owned();
@@ -462,7 +668,7 @@ impl AgentTools {
             }
             return Err(compensate(transaction, files.len(), Box::new(error)));
         }
-        Ok((Some(snapshot_id), response))
+        Ok((snapshot_id, response))
     }
 
     fn check_write_fence(&self, path: &Path, fences: &[&WriteFence]) -> ToolResult<()> {
@@ -549,6 +755,110 @@ impl AgentTools {
             "[RESTORED] {id}\nprevious check is stale; run cargo_check to revalidate"
         ))
     }
+}
+
+#[derive(Clone, Copy)]
+struct PatchMode {
+    dry_run: bool,
+    best_effort: bool,
+}
+
+struct PlanResult {
+    files: Vec<PreparedFile>,
+    skipped: Vec<String>,
+    redacted: usize,
+}
+
+struct PatchOutcome {
+    snapshot_id: Option<String>,
+    diff: String,
+    skipped: Vec<String>,
+    redacted: usize,
+    has_changes: bool,
+}
+
+struct EditApplyError {
+    message: String,
+    redacted: bool,
+}
+
+impl EditApplyError {
+    fn unredacted(error: ToolError) -> Self {
+        Self {
+            message: error.to_string(),
+            redacted: false,
+        }
+    }
+
+    fn unredacted_msg(message: String) -> Self {
+        Self {
+            message,
+            redacted: false,
+        }
+    }
+}
+
+fn validate_edit_params(edit: &PatchEdit) -> ToolResult<()> {
+    if introduces_placeholder(&edit.old_str, &edit.new_str) {
+        return Err(problem(
+            "safe_patch cannot write back redaction placeholders; no files changed",
+        ));
+    }
+    if let Some(expected) = &edit.expected_sha256 {
+        if edit.create {
+            return Err(problem(
+                "expected_sha256 cannot be combined with create=true",
+            ));
+        }
+        if !(8..=64).contains(&expected.len())
+            || !expected.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err(problem(
+                "expected_sha256 must be an 8–64 digit hexadecimal prefix",
+            ));
+        }
+    }
+    if edit.create {
+        if !edit.old_str.is_empty() {
+            return Err(problem("create=true requires empty old_str"));
+        }
+        if edit.expect.is_some() {
+            return Err(problem("expect cannot be combined with create=true"));
+        }
+        if edit.start_line.is_some() || edit.end_line.is_some() {
+            return Err(problem(
+                "start_line/end_line cannot be combined with create=true",
+            ));
+        }
+        if edit.new_str.len() as u64 > MAX_FILE_BYTES {
+            return Err(problem(
+                "patched file exceeds 8MiB safety limit; no files changed",
+            ));
+        }
+        return Ok(());
+    }
+    if edit.old_str.is_empty() {
+        return Err(problem("old_str must not be empty"));
+    }
+    if edit.start_line == Some(0) || edit.end_line == Some(0) {
+        return Err(problem("start_line and end_line are 1-based"));
+    }
+    if let (Some(start), Some(end)) = (edit.start_line, edit.end_line)
+        && start > end
+    {
+        return Err(problem(format!(
+            "invalid line range: start_line ({start}) > end_line ({end})"
+        )));
+    }
+    Ok(())
+}
+
+fn format_skipped_block(skipped: &[String], max_bytes: usize) -> String {
+    if skipped.is_empty() {
+        return String::new();
+    }
+    let joined = format!("{}\n", skipped.join("\n"));
+    truncate_utf8(&joined, max_bytes, "\n[skipped edit notices truncated]\n")
 }
 
 struct PreparedFile {

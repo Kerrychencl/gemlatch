@@ -197,7 +197,34 @@ fn workspace_fingerprint(root: &Path) -> Option<String> {
             ":(exclude).mcp-trash",
         ],
     )?;
-    if status.len() > 2 * 1024 * 1024 || diff.len() > 16 * 1024 * 1024 {
+    let ignored = git_bytes(
+        root,
+        &[
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "-z",
+            "--",
+            ".",
+            ":(exclude).mcp-trash",
+            ":(exclude)target",
+            ":(exclude)node_modules",
+            ":(exclude).venv",
+            ":(exclude)venv",
+            ":(exclude)__pycache__",
+            ":(exclude).mypy_cache",
+            ":(exclude).ruff_cache",
+            ":(exclude).pytest_cache",
+            ":(exclude)dist",
+            ":(exclude)build",
+            ":(exclude).next",
+        ],
+    )?;
+    if status.len() > 2 * 1024 * 1024
+        || diff.len() > 16 * 1024 * 1024
+        || ignored.len() > 2 * 1024 * 1024
+    {
         return None;
     }
     let mut material = Vec::new();
@@ -213,6 +240,7 @@ fn workspace_fingerprint(root: &Path) -> Option<String> {
         "pnpm-lock.yaml",
         "yarn.lock",
         "bun.lockb",
+        "bun.lock",
         "uv.lock",
         "poetry.lock",
         "go.sum",
@@ -250,7 +278,55 @@ fn workspace_fingerprint(root: &Path) -> Option<String> {
         material.push(0);
         material.extend_from_slice(&bytes);
     }
+    for entry in ignored.split(|byte| *byte == 0) {
+        if entry.is_empty() {
+            continue;
+        }
+        let relative = std::str::from_utf8(entry).ok()?;
+        if relative.contains("..") {
+            return None;
+        }
+        if is_ignored_build_artifact(relative) {
+            continue;
+        }
+        untracked_count += 1;
+        if untracked_count > MAX_UNTRACKED_FILES {
+            return None;
+        }
+        let path = root.join(relative);
+        let bytes = read_bounded(&path, MAX_UNTRACKED_FILE_BYTES)?;
+        untracked_bytes = untracked_bytes.saturating_add(bytes.len() as u64);
+        if untracked_bytes > MAX_UNTRACKED_TOTAL_BYTES {
+            return None;
+        }
+        material.extend_from_slice(b"\0ignored\0");
+        material.extend_from_slice(relative.as_bytes());
+        material.push(0);
+        material.extend_from_slice(&bytes);
+    }
     Some(sha256_hex(&material))
+}
+
+fn is_ignored_build_artifact(relative: &str) -> bool {
+    relative.split('/').any(|component| {
+        matches!(
+            component,
+            ".git"
+                | ".mcp-trash"
+                | "target"
+                | "node_modules"
+                | ".venv"
+                | "venv"
+                | "__pycache__"
+                | ".mypy_cache"
+                | ".ruff_cache"
+                | ".pytest_cache"
+                | ".eslintcache"
+                | "dist"
+                | "build"
+                | ".next"
+        )
+    })
 }
 
 fn read_bounded(path: &Path, limit: u64) -> Option<Vec<u8>> {
@@ -334,6 +410,17 @@ fn toolchain_fingerprint(cwd: &Path) -> Option<String> {
         "XDG_CONFIG_HOME",
         "LC_ALL",
         "LANG",
+        "RUSTFLAGS",
+        "CARGO_ENCODED_RUSTFLAGS",
+        "RUSTC_WRAPPER",
+        "CARGO_TARGET_DIR",
+        "NODE_ENV",
+        "NODE_OPTIONS",
+        "PYTHONPATH",
+        "VIRTUAL_ENV",
+        "GOPATH",
+        "GOFLAGS",
+        "CGO_ENABLED",
     ] {
         material.push(0);
         material.extend_from_slice(name.as_bytes());
@@ -522,5 +609,39 @@ mod tests {
             .lookup()
             .is_none()
         );
+    }
+
+    #[test]
+    fn ignored_source_file_change_invalidates_fingerprint_while_target_artifacts_do_not() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join(".gitignore"), "/src/generated.rs\n/target/\n").unwrap();
+        fs::write(root.join("src/generated.rs"), "pub fn good() {}\n").unwrap();
+        git_bytes(&root, &["init", "-q"]).unwrap();
+        git_bytes(&root, &["add", ".gitignore"]).unwrap();
+        git_bytes(
+            &root,
+            &[
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "user.name=Test",
+                "commit",
+                "-qm",
+                "base",
+            ],
+        )
+        .unwrap();
+
+        let before = workspace_fingerprint(&root).unwrap();
+        fs::create_dir_all(root.join("target/debug")).unwrap();
+        fs::write(root.join("target/debug/out.rlib"), "artifact").unwrap();
+        let with_artifact = workspace_fingerprint(&root).unwrap();
+        assert_eq!(before, with_artifact);
+
+        fs::write(root.join("src/generated.rs"), "compile_error!(\"bad\");\n").unwrap();
+        let after_change = workspace_fingerprint(&root).unwrap();
+        assert_ne!(before, after_change);
     }
 }

@@ -83,8 +83,10 @@ mod mcp_tests {
                             expect: None,
                             expected_sha256: None,
                             create: false,
+                            ..Default::default()
                         }],
                         verify: Some("git_readonly".into()),
+                        ..Default::default()
                     },
                     CancellationToken::new(),
                 )
@@ -442,6 +444,7 @@ mod mcp_tests {
                                 expect: None,
                                 expected_sha256: None,
                                 create: false,
+                                ..Default::default()
                             },
                             PatchEdit {
                                 path: "new.txt".into(),
@@ -450,9 +453,11 @@ mod mcp_tests {
                                 expect: None,
                                 expected_sha256: None,
                                 create: true,
+                                ..Default::default()
                             },
                         ],
                         verify: None,
+                        ..Default::default()
                     },
                     cancel.clone(),
                 )
@@ -486,6 +491,7 @@ mod mcp_tests {
                         subpath: None,
                         shell: None,
                         timeout_ms: None,
+                        ..Default::default()
                     },
                     cancel.clone(),
                 )
@@ -536,8 +542,10 @@ mod mcp_tests {
                         expect: None,
                         expected_sha256: None,
                         create: false,
+                        ..Default::default()
                     }],
                     verify: None,
+                    ..Default::default()
                 },
                 cancel,
             )
@@ -560,7 +568,7 @@ mod mcp_tests {
         );
         assert_eq!(safe.supported_protocol_versions().len(), 2);
         let safe_defs = tool_definitions(false);
-        assert_eq!(safe_defs.len(), 9);
+        assert_eq!(safe_defs.len(), 11);
         assert_eq!(
             safe_defs
                 .iter()
@@ -571,14 +579,17 @@ mod mcp_tests {
                 "code_outline",
                 "code_search",
                 "code_context",
+                "batch_search",
                 "batch_read",
                 "git_diff",
+                "run_checks",
                 "safe_patch",
                 "scoped_exec",
                 "rollback_last",
             ]
         );
         assert!(safe.get_tool("shell_exec").is_none());
+        assert!(safe.get_tool("shell_task").is_none());
 
         let (_directory, full) = server_with_shell();
         assert!(full.allow_shell_exec());
@@ -590,7 +601,7 @@ mod mcp_tests {
                 .contains("full mode")
         );
         let full_defs = tool_definitions(true);
-        assert_eq!(full_defs.len(), 10);
+        assert_eq!(full_defs.len(), 13);
         assert_eq!(
             full_defs
                 .iter()
@@ -601,20 +612,24 @@ mod mcp_tests {
                 "code_outline",
                 "code_search",
                 "code_context",
+                "batch_search",
                 "batch_read",
                 "git_diff",
+                "run_checks",
                 "safe_patch",
                 "scoped_exec",
                 "shell_exec",
+                "shell_task",
                 "rollback_last",
             ]
         );
         assert!(full.get_tool("shell_exec").is_some());
+        assert!(full.get_tool("shell_task").is_some());
 
         for (index, tool) in full_defs.iter().enumerate() {
             let wire = serde_json::to_value(tool).unwrap();
-            assert_eq!(wire["annotations"]["readOnlyHint"], index < 6);
-            assert_eq!(wire["annotations"]["destructiveHint"], index >= 6);
+            assert_eq!(wire["annotations"]["readOnlyHint"], index < 8);
+            assert_eq!(wire["annotations"]["destructiveHint"], index >= 8);
             assert_eq!(wire["inputSchema"]["type"], "object");
             assert_eq!(wire["inputSchema"]["additionalProperties"], false);
         }
@@ -1103,8 +1118,10 @@ mod mcp_tests {
                         expect: None,
                         expected_sha256: None,
                         create: true,
+                        ..Default::default()
                     }],
                     verify: None,
+                    ..Default::default()
                 },
                 cancel.clone(),
             )
@@ -1389,8 +1406,10 @@ mod mcp_tests {
                         expect: None,
                         expected_sha256: None,
                         create: false,
+                        ..Default::default()
                     }],
                     verify: None,
+                    ..Default::default()
                 },
                 cancel.clone(),
             )
@@ -1411,8 +1430,10 @@ mod mcp_tests {
                         expect: None,
                         expected_sha256: None,
                         create: true,
+                        ..Default::default()
                     }],
                     verify: None,
+                    ..Default::default()
                 },
                 cancel,
             )

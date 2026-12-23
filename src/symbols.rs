@@ -45,14 +45,87 @@ pub(crate) fn supported(path: &Path) -> bool {
     )
 }
 
+pub(crate) fn supported_outline(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
+        return false;
+    };
+    if ext.eq_ignore_ascii_case("ts")
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.to_ascii_lowercase().ends_with(".d.ts"))
+    {
+        return false;
+    }
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "rs" | "ts"
+            | "tsx"
+            | "py"
+            | "pyi"
+            | "js"
+            | "jsx"
+            | "mjs"
+            | "cjs"
+            | "go"
+            | "html"
+            | "htm"
+            | "vue"
+            | "svelte"
+            | "css"
+            | "scss"
+            | "md"
+            | "mdx"
+            | "yaml"
+            | "yml"
+            | "json"
+            | "sql"
+    )
+}
+
 pub(crate) fn extract(path: &Path, source: &str) -> Option<Vec<Symbol>> {
     match path.extension().and_then(|ext| ext.to_str()) {
         Some("rs") => syn::parse_file(source)
             .map(|ast| rust_symbols(&ast.items))
             .ok(),
         Some("ts" | "tsx") => Some(crate::typescript::symbols(source)),
+        _ if supported_outline(path) => {
+            let entries = crate::outliners::extract_entries(path, source);
+            Some(outline_entries_to_symbols(source, entries))
+        }
         _ => Some(Vec::new()),
     }
+}
+
+fn outline_entries_to_symbols(
+    source: &str,
+    entries: Vec<crate::outliners::OutlineEntry>,
+) -> Vec<Symbol> {
+    let lines = crate::outliners::normalize_lines(source);
+    entries
+        .into_iter()
+        .map(|entry| {
+            let display = entry.display_label();
+            let start_idx = entry.start_line.saturating_sub(1);
+            let end_idx = entry.end_line.min(lines.len());
+            let sig_text = lines.get(start_idx).copied().unwrap_or(display.as_str());
+            let signature_hash = hash(sig_text);
+            let full_text = if start_idx < end_idx {
+                lines[start_idx..end_idx].join("\n")
+            } else {
+                display.clone()
+            };
+            Symbol {
+                name: entry.name,
+                public: entry.depth == 0,
+                display,
+                lines: (entry.start_line, entry.end_line),
+                overload: None,
+                signature_hash,
+                full_hash: hash(full_text),
+            }
+        })
+        .collect()
 }
 
 pub(crate) fn changes(before: Vec<Symbol>, after: Vec<Symbol>) -> Vec<String> {

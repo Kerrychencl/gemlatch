@@ -21,11 +21,15 @@ use crate::task_bus::{ReportStatus, TaskBus};
 use crate::write_fence::WriteFence;
 
 mod args;
+mod batch_search;
 mod batch_tools;
 mod exec_delegate;
 mod helpers;
 mod patch;
+mod patch_match;
 mod read;
+mod run_checks;
+mod shell_tasks;
 #[cfg(test)]
 mod tests;
 
@@ -129,6 +133,11 @@ pub fn tool_definitions_with_options(options: ToolOptions) -> Vec<Tool> {
                 true,
             )
             .with_raw_output_schema(Arc::new(code_context_output_schema())),
+            definition::<BatchSearchArgs>(
+                "batch_search",
+                "Run 1..=16 parallel read-only queries (text, regex, glob, fuzzy, symbol, related, or read-only git) with content/files_with_matches/count output modes, lockfile/minified skipping, redaction, and bounded output.",
+                true,
+            ),
             definition::<BatchReadArgs>(
                 "batch_read",
                 "Read up to 8 targeted file fragments with 1-based inclusive line ranges. Default 96 KiB (configurable); truncation preserves complete lines and ends with BATCH_READ_TRUNCATION JSON listing every unread path, last_output_line and remaining_start_line/remaining_end_line for exact continuation.",
@@ -137,6 +146,11 @@ pub fn tool_definitions_with_options(options: ToolOptions) -> Vec<Tool> {
             definition::<GitDiffArgs>(
                 "git_diff",
                 "Read a unified Git diff filtered by literal workspace-relative paths. staged defaults false; optional base_ref commit, context_lines default 3, max_bytes defaults to configured 96 KiB. Includes truncation file/hunk location and an untracked-file notice; no external diff/textconv.",
+                true,
+            ),
+            definition::<RunChecksArgs>(
+                "run_checks",
+                "Run 1..=12 configured read-only allowlist preset checks concurrently with bounded concurrency, optional fail_fast cancellation, and framework-aware output compaction.",
                 true,
             ),
             definition::<SafePatchArgs>(
@@ -158,6 +172,11 @@ pub fn tool_definitions_with_options(options: ToolOptions) -> Vec<Tool> {
                 },
                 false,
             ),
+            definition::<ShellTaskArgs>(
+                "shell_task",
+                "List, poll (with up to 45s Smart Hold), or cancel supervised background shell jobs promoted from shell_exec.",
+                false,
+            ),
             definition::<RollbackLastArgs>(
                 "rollback_last",
                 "Restore the most recent recovery snapshot or a specified snapshot_id, restoring modified files' contents and permissions and removing files created by that patch. The previous compiler check becomes stale.",
@@ -167,8 +186,8 @@ pub fn tool_definitions_with_options(options: ToolOptions) -> Vec<Tool> {
     });
     let mut tools = DEFINITIONS.clone();
     if !options.allow_shell_exec {
-        // Safe-by-default: omit shell_exec entirely unless explicitly enabled.
-        tools.retain(|tool| tool.name != "shell_exec");
+        // Safe-by-default: omit shell_exec and shell_task unless explicitly enabled.
+        tools.retain(|tool| tool.name != "shell_exec" && tool.name != "shell_task");
     }
     if options.enable_delegate {
         static DELEGATE_DEFINITIONS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
@@ -437,8 +456,10 @@ fn is_read_only_code_tool(name: &str) -> bool {
             | "code_outline"
             | "code_search"
             | "code_context"
+            | "batch_search"
             | "batch_read"
             | "git_diff"
+            | "run_checks"
             | "read_image"
     )
 }
@@ -446,7 +467,7 @@ fn is_read_only_code_tool(name: &str) -> bool {
 fn is_mutation_or_exec_tool(name: &str) -> bool {
     matches!(
         name,
-        "safe_patch" | "rollback_last" | "scoped_exec" | "shell_exec"
+        "safe_patch" | "rollback_last" | "scoped_exec" | "shell_exec" | "shell_task"
     )
 }
 
@@ -748,12 +769,11 @@ impl McpServer {
         progress: Option<ProgressReporter>,
     ) -> Result<CallToolResponse, McpError> {
         let name = request.name.as_ref();
-        if name == "shell_exec" && !self.allow_shell_exec {
-            return Err(McpError::new(
-                ErrorCode::METHOD_NOT_FOUND,
-                "shell_exec is disabled in safe mode; restart with --enable-shell-exec or set allow_shell_exec = true",
-                None,
-            ));
+        if matches!(name, "shell_exec" | "shell_task") && !self.allow_shell_exec {
+            let msg = format!(
+                "{name} is disabled in safe mode; restart with --enable-shell-exec or set allow_shell_exec = true"
+            );
+            return Err(McpError::new(ErrorCode::METHOD_NOT_FOUND, msg, None));
         }
         if (is_worker_delegate_tool(name)
             || is_batch_orchestration_tool(name)
@@ -871,9 +891,11 @@ impl McpServer {
         let is_read_only = is_read_only_code_tool(request.name.as_ref());
         let is_mutation = is_mutation_or_exec_tool(request.name.as_ref());
         let is_shell = request.name == "shell_exec";
+        let is_shell_task = request.name == "shell_task";
+        let is_run_checks = request.name == "run_checks";
         let uses_json = matches!(
             request.name.as_ref(),
-            "shell_exec" | "get_pending_task" | "report_task_done"
+            "shell_exec" | "shell_task" | "get_pending_task" | "report_task_done"
         );
         let requested_task_id = if let Some(args) = request.arguments.as_mut() {
             match args.get("task_id") {
@@ -1216,6 +1238,10 @@ impl McpServer {
                 .unwrap_or(60_000)
                 .min(300_000)
                 .saturating_add(5_000)
+        } else if is_shell_task {
+            50_000
+        } else if is_run_checks {
+            305_000
         } else if is_report_done {
             let parsed = request.arguments.clone().and_then(|a| {
                 serde_json::from_value::<ReportTaskDoneArgs>(serde_json::Value::Object(a)).ok()
@@ -1241,7 +1267,7 @@ impl McpServer {
                 biased;
                 _ = cancel.cancelled() => Ok(ToolOutput::failure("execution was cancelled", uses_json)),
                 output = async move {
-                    if matches!(request.name.as_ref(),"shell_exec"|"scoped_exec") {
+                    if matches!(request.name.as_ref(),"shell_exec"|"shell_task"|"scoped_exec"|"run_checks") {
                         // Supervise async commands independently of the blocking filesystem pool.
                         return tokio::spawn(dispatch_tool(core,request,worker_cancel,lead_main_repo)).await.map_err(|_|McpError::internal_error("command worker failed",None))?;
                     }
@@ -1429,13 +1455,23 @@ async fn dispatch_tool(
             core.bounded_text(core.code_context_inner(arguments(args)?, &cancel))
                 .text,
         ),
+        "batch_search" => {
+            text_output(core.bounded_text(core.batch_search_inner(arguments(args)?, cancel).await))
+        }
         "batch_read" => {
             text_output(core.bounded_text(core.batch_read_inner(arguments(args)?, &cancel)))
         }
         "read_image" => ToolOutput::blocks(core.read_image_inner(arguments(args)?, &cancel)),
         "git_diff" => text_output(core.git_diff_inner(arguments(args)?, cancel).await),
+        "run_checks" => {
+            text_output(core.bounded_text(core.run_checks_inner(arguments(args)?, cancel).await))
+        }
         "shell_exec" => ToolOutput::json(
             core.shell_exec_with_lead(arguments(args)?, cancel, lead_main_repo)
+                .await,
+        ),
+        "shell_task" => ToolOutput::json(
+            core.shell_task_with_lead(arguments(args)?, cancel, lead_main_repo)
                 .await,
         ),
         "safe_patch" => text_output(
@@ -1522,7 +1558,9 @@ impl ServerHandler for McpServer {
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
         let role = self.request_role(&context);
-        Ok(ListToolsResult::with_all_items(self.tools_for_role(role)))
+        let mut tools = self.tools_for_role(role);
+        crate::schema_clean::sanitize_tools_for_role(&mut tools, role);
+        Ok(ListToolsResult::with_all_items(tools))
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
@@ -1575,6 +1613,7 @@ pub struct AgentTools {
     bound_task_id: Option<String>,
     confine_writes_to_root: bool,
     retired: std::sync::atomic::AtomicBool,
+    pub(crate) shell_tasks: Arc<shell_tasks::ShellTaskManager>,
 }
 
 impl AgentTools {
@@ -1654,6 +1693,7 @@ impl AgentTools {
             bound_task_id: None,
             confine_writes_to_root: false,
             retired: std::sync::atomic::AtomicBool::new(false),
+            shell_tasks: Arc::new(shell_tasks::ShellTaskManager::new()),
         })
     }
 
@@ -1672,6 +1712,7 @@ impl AgentTools {
     pub fn retire(&self) {
         self.retired
             .store(true, std::sync::atomic::Ordering::Release);
+        self.shell_tasks.shutdown();
     }
 
     pub fn recovery_status(&self) -> serde_json::Value {

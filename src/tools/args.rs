@@ -13,11 +13,22 @@ pub struct WorkspaceSnapshotArgs {
     pub include_preflight: Option<bool>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OutlineMode {
+    #[default]
+    Outline,
+    Skeleton,
+}
+
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CodeOutlineArgs {
     pub subpath: Option<String>,
     pub max_files: Option<usize>,
+    /// Output format: "outline" (default symbol lines) or "skeleton" (signature-only code skeleton).
+    #[serde(default)]
+    pub mode: Option<OutlineMode>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -71,7 +82,7 @@ pub struct ReadImageArgs {
     pub max_bytes: Option<usize>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PatchEdit {
     pub path: String,
@@ -83,13 +94,25 @@ pub struct PatchEdit {
     /// Set to true to create a brand-new file (requires empty `old_str`, omitted `expect`, and a non-existent target path).
     #[serde(default)]
     pub create: bool,
+    /// Optional 1-based inclusive start line bound for matching `old_str`.
+    #[serde(default)]
+    pub start_line: Option<usize>,
+    /// Optional 1-based inclusive end line bound for matching `old_str`.
+    #[serde(default)]
+    pub end_line: Option<usize>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SafePatchArgs {
     pub edits: Vec<PatchEdit>,
     pub verify: Option<String>,
+    /// Preview patch diffs without writing files or creating snapshots.
+    #[serde(default)]
+    pub dry_run: bool,
+    /// Apply non-failing edits and report failures separately instead of aborting the batch.
+    #[serde(default)]
+    pub best_effort: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -100,7 +123,7 @@ pub struct ScopedExecArgs {
     pub timeout_ms: Option<u64>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ShellExecArgs {
     /// Unrestricted shell code, not confined to the workspace by the OS.
@@ -112,6 +135,155 @@ pub struct ShellExecArgs {
     pub shell: Option<Shell>,
     /// Default 60000; values above 300000 are capped; zero is rejected.
     pub timeout_ms: Option<u64>,
+    /// Compact framework output (Cargo/TSC/Pytest/Vitest/Jest/Go/Node) and strip ANSI escapes.
+    #[serde(default)]
+    pub compact: bool,
+    /// Optional Smart Hold wait in ms (up to 45000) before promoting to a background shell task.
+    #[serde(default)]
+    pub background_hold_ms: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BatchSearchKind {
+    #[default]
+    Text,
+    Regex,
+    Glob,
+    Fuzzy,
+    Symbol,
+    Related,
+    Git,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BatchOutputMode {
+    #[default]
+    Content,
+    FilesWithMatches,
+    Count,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BatchSearchQuery {
+    /// Query mode: text (default), regex, glob, fuzzy, symbol, related, or git (read-only).
+    #[serde(default)]
+    pub kind: BatchSearchKind,
+    /// Search pattern, glob expression, symbol name, path, or read-only git subcommand.
+    pub pattern: String,
+    /// Optional workspace-relative subpath (or @alias read root) to scope the search.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Optional file-matching glob filter (e.g. "*.rs" or "src/**/*.ts").
+    #[serde(default)]
+    pub glob: Option<String>,
+    /// Whether text/regex matching is case-sensitive (default false).
+    #[serde(default)]
+    pub case_sensitive: bool,
+    /// Optional surrounding context lines for content output.
+    #[serde(default)]
+    pub context_lines: Option<usize>,
+    /// Optional per-query maximum hits or entries.
+    #[serde(default)]
+    pub max_results: Option<usize>,
+    /// Output mode: content (default), files_with_matches, or count.
+    #[serde(default)]
+    pub output_mode: Option<BatchOutputMode>,
+    /// Include gitignored files when walking (sensitive and reserved paths remain protected).
+    #[serde(default)]
+    pub include_ignored: bool,
+    /// Include lockfiles, *.min.*, and *.map files (auto-skipped by default unless targeted).
+    #[serde(default)]
+    pub include_lockfiles: bool,
+    /// Enable multiline regex matching.
+    #[serde(default)]
+    pub multiline: bool,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BatchSearchArgs {
+    /// 1..=16 independent read-only queries executed in parallel.
+    pub queries: Vec<BatchSearchQuery>,
+    /// Optional response byte budget override (capped by server max_response_bytes).
+    #[serde(default)]
+    pub max_bytes: Option<usize>,
+    /// Write full redacted overflow output to a bounded spill file when truncated.
+    #[serde(default)]
+    pub spill: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RunChecksOutputMode {
+    #[default]
+    Compact,
+    Full,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CheckItem {
+    /// Optional label for this check (defaults to preset name).
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Configured read-only allowlist preset name to execute.
+    pub command: String,
+    /// Optional additional arguments validated against the allowlist preset.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Optional workspace-relative working directory.
+    #[serde(default)]
+    pub cwd: Option<String>,
+    /// Optional per-check timeout in seconds.
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunChecksArgs {
+    /// 1..=12 read-only allowlist preset checks to run concurrently.
+    pub commands: Vec<CheckItem>,
+    /// Maximum concurrent checks (1..=8, default 4).
+    #[serde(default)]
+    pub concurrency: Option<usize>,
+    /// Cancel remaining checks on the first failing check.
+    #[serde(default)]
+    pub fail_fast: bool,
+    /// Output format: compact (default framework-compacted) or full.
+    #[serde(default)]
+    pub output_mode: Option<RunChecksOutputMode>,
+    /// Optional response byte budget override.
+    #[serde(default)]
+    pub max_bytes: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ShellTaskAction {
+    #[default]
+    List,
+    Status,
+    Cancel,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShellTaskArgs {
+    /// Action: list, status, or cancel.
+    pub action: ShellTaskAction,
+    /// Background shell job ID returned by shell_exec (required for status and cancel).
+    #[serde(default)]
+    pub job_id: Option<String>,
+    /// Optional Smart Hold wait in ms (up to 45000) when polling status.
+    #[serde(default)]
+    pub wait_ms: Option<u64>,
+    /// Compact framework output and strip ANSI escapes.
+    #[serde(default)]
+    pub compact: bool,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
