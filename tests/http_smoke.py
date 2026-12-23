@@ -301,7 +301,7 @@ def _run(args):
         log("Private URL and key: REDACTED; all requests go directly to 127.0.0.1")
         body, _ = request("GET", "/health")
         health = json.loads(body)
-        assert health["tools"] == 10
+        assert health["tools"] == 13
         assert health.get("shell_exec") is True, health
         assert health.get("web_lead") is False, health
         assert health.get("max_global_workers") == 4, health
@@ -391,7 +391,7 @@ def _run(args):
         log("RUSTSEC-2026-0650 payload handled by MCP; process remains healthy")
         # Exercise tunnel-style headers only against our loopback server.
         forwarded = rpc("tools/list", extra_headers={"Host": "tunnel.example", "X-Forwarded-For": "1.2.3.4"})
-        assert len(forwarded["tools"]) == 10
+        assert len(forwarded["tools"]) == 13
         log("Authenticated MCP with public Host + forwarding header -> 200 (local simulation, not an actual tunnel)")
         request("POST", endpoint, {}, {"Origin": "https://untrusted.example"}, expected=403)
         log("Authenticated MCP with untrusted Origin -> 403")
