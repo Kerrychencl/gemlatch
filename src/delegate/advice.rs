@@ -407,7 +407,7 @@ fn model_tier(candidates: &[String], reasoning: Option<TaskReasoning>) -> ModelT
             .any(|needle| lower.contains(needle))
         {
             tier = ModelTier::Deep;
-        } else if ["hydrogen", "flash", "everyday"]
+        } else if ["helium", "hydrogen", "flash", "everyday"]
             .iter()
             .any(|needle| lower.contains(needle))
         {
@@ -442,13 +442,14 @@ fn task_model_blocked(
         return true;
     }
     if candidates.is_empty() {
-        let synthetic = match reasoning {
-            Some(TaskReasoning::Deep) => vec!["neon".to_owned()],
-            Some(TaskReasoning::Everyday) | Some(TaskReasoning::Auto) => {
-                vec!["hydrogen".to_owned()]
-            }
-            None => Vec::new(),
-        };
+        let synthetic: Vec<String> = reasoning
+            .map(|r| {
+                r.web_model_candidates()
+                    .iter()
+                    .map(|model| model.to_ascii_lowercase())
+                    .collect()
+            })
+            .unwrap_or_default();
         if synthetic.is_empty() {
             return false;
         }
@@ -713,10 +714,13 @@ mod tests {
         let mut deep = task("deep", &[]);
         deep.web_model = Some(StringOrVec::One("Neon".into()));
         let mut standard = task("standard", &[]);
-        standard.web_model = Some(StringOrVec::One("Hydrogen".into()));
+        standard.web_model = Some(StringOrVec::One("Helium".into()));
+        let mut legacy = task("legacy", &[]);
+        legacy.web_model = Some(StringOrVec::One("Hydrogen".into()));
         let mut unknown = task("unknown", &[]);
         unknown.web_model = Some(StringOrVec::One("future-model".into()));
-        let original = serde_json::to_value(manifest(vec![deep, standard, unknown])).unwrap();
+        let original =
+            serde_json::to_value(manifest(vec![deep, standard, legacy, unknown])).unwrap();
         let manifest_value: BatchManifest = serde_json::from_value(original.clone()).unwrap();
         let advice = advise(
             &manifest_value,
@@ -726,7 +730,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(advice.model_ceiling, 7);
-        assert_eq!(advice.recommended_max_parallel, 3);
+        assert_eq!(advice.recommended_max_parallel, 4);
+        let standard_tier = advice
+            .model_tiers
+            .iter()
+            .find(|entry| entry.tier == "standard")
+            .unwrap();
+        assert_eq!(standard_tier.tasks, vec!["standard", "legacy"]);
         assert_eq!(serde_json::to_value(&manifest_value).unwrap(), original);
         assert_eq!(advice.policy.deep_model_ceiling, 2);
     }

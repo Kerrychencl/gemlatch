@@ -160,6 +160,8 @@ enum MockMode {
     LostSendButClaimed,
     DriftAfterSend,
     MissingMentionChip,
+    AutoChippedMention,
+    MenuNotFoundWithoutChip,
     DelayedSendConfirmation,
     FallbackReply(String),
     NonceReply {
@@ -387,6 +389,7 @@ async fn spawn_mock_chrome(
                                 if matches!(
                                     mode,
                                     MockMode::NormalMcp
+                                        | MockMode::AutoChippedMention
                                         | MockMode::DelayedSendConfirmation
                                         | MockMode::LostSendButClaimed
                                         | MockMode::NormalTaskHydrogen
@@ -440,6 +443,8 @@ async fn spawn_mock_chrome(
                                         | MockMode::LostSendButClaimed
                                         | MockMode::DriftAfterSend
                                         | MockMode::MissingMentionChip
+                                        | MockMode::AutoChippedMention
+                                        | MockMode::MenuNotFoundWithoutChip
                                         | MockMode::DelayedSendConfirmation
                                 ) {
                                     recorded.lock().unwrap().push("mock send click".into());
@@ -654,8 +659,17 @@ async fn spawn_mock_chrome(
                                 || expr.contains("model-response")
                             {
                                 json!(reply.unwrap_or_default())
-                            } else if matches!(mode, MockMode::MissingMentionChip)
-                                && expr.contains("const chips=")
+                            } else if matches!(
+                                mode,
+                                MockMode::AutoChippedMention | MockMode::MenuNotFoundWithoutChip
+                            ) && expr.contains("return findMentionOption(")
+                            {
+                                // Simulate Gemini Web never opening the Connectors popup.
+                                json!({ "found": false, "menuVisible": false, "candidates": [] })
+                            } else if matches!(
+                                mode,
+                                MockMode::MissingMentionChip | MockMode::MenuNotFoundWithoutChip
+                            ) && expr.contains("const chips=")
                             {
                                 json!(false)
                             } else if matches!(mode, MockMode::DelayedSendConfirmation)
@@ -1362,9 +1376,15 @@ async fn unconfirmed_mention_stops_before_prompt_and_slow_ack_sends_once() {
     let gateway = GatewayGuard::spawn(true).await;
     for mode in [
         MockMode::MissingMentionChip,
+        MockMode::MenuNotFoundWithoutChip,
+        MockMode::AutoChippedMention,
         MockMode::DelayedSendConfirmation,
     ] {
-        let missing = matches!(mode, MockMode::MissingMentionChip);
+        let missing = matches!(
+            mode,
+            MockMode::MissingMentionChip | MockMode::MenuNotFoundWithoutChip
+        );
+        let menu_missing = matches!(mode, MockMode::MenuNotFoundWithoutChip);
         let (cdp, log) = spawn_mock_chrome(gateway.port, gateway.key.clone(), mode).await;
         let output = run_cli(vec![
             "delegate".into(),
@@ -1381,12 +1401,12 @@ async fn unconfirmed_mention_stops_before_prompt_and_slow_ack_sends_once() {
             "12".into(),
         ])
         .await;
-        assert_eq!(
-            output.status.success(),
-            !missing,
-            "{}",
-            String::from_utf8_lossy(&output.stdout)
-        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.success(), !missing, "{stdout}");
+        if menu_missing {
+            assert!(stdout.contains("stage=menu_not_found"), "{stdout}");
+            assert!(stdout.contains("--continue --tab-url"), "{stdout}");
+        }
         assert!(gateway.active_task_id().await.is_none());
         let requests = log.lock().unwrap();
         for action in ["mock send click", "get_pending_task"] {

@@ -183,8 +183,15 @@ pub enum TaskReasoning {
 impl TaskReasoning {
     pub fn web_model(self) -> &'static str {
         match self {
-            Self::Auto | Self::Everyday => "Hydrogen",
+            Self::Auto | Self::Everyday => "Helium",
             Self::Deep => "Neon",
+        }
+    }
+
+    pub fn web_model_candidates(self) -> &'static [&'static str] {
+        match self {
+            Self::Auto | Self::Everyday => &["Helium", "Hydrogen"],
+            Self::Deep => &["Neon"],
         }
     }
 

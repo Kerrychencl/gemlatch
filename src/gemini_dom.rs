@@ -513,9 +513,10 @@ pub(crate) async fn prepare_prompt(
         cdp.insert_text(app_name).await?;
 
         let mut clicked = false;
+        let mut auto_chipped = false;
         let mut menu_seen = false;
         let mut last_candidates: Vec<String> = Vec::new();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
         while tokio::time::Instant::now() < deadline {
             match find_mention_option(cdp, selectors, app_name, false).await? {
                 MentionOptionLookup::MockConfirmed => {
@@ -545,6 +546,13 @@ pub(crate) async fn prepare_prompt(
                     if !candidates.is_empty() {
                         last_candidates = candidates;
                     }
+                    // Gemini Web can auto-convert an exact @mention into a real inline chip
+                    // on cold start or fast insertion without opening the Connectors popup.
+                    if !menu_visible && mention_selected(cdp, selectors, app_name).await? {
+                        auto_chipped = true;
+                        clicked = true;
+                        break;
+                    }
                 }
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
@@ -557,15 +565,19 @@ pub(crate) async fn prepare_prompt(
             } else {
                 "menu_not_found"
             };
-            return Err(DomError::MentionNotSelected(format_mention_failure(
-                app_name,
-                stage,
-                &last_candidates,
-            )));
+            let detail = format_mention_failure(app_name, stage, &last_candidates);
+            let message = if stage == "menu_not_found" {
+                format!(
+                    "{detail}; verify @{app_name} is enabled in Gemini Developer Mode, or activate it once manually and retry with --continue --tab-url"
+                )
+            } else {
+                detail
+            };
+            return Err(DomError::MentionNotSelected(message));
         }
         let confirm_start = tokio::time::Instant::now();
         let deadline = confirm_start + Duration::from_millis(2500);
-        let mut tried_dom_fallback = false;
+        let mut tried_dom_fallback = auto_chipped;
         while !mention_selected(cdp, selectors, app_name).await? {
             if tokio::time::Instant::now() >= deadline {
                 let _ = cdp.press_key("Escape", "Escape", 27).await;
@@ -1878,6 +1890,15 @@ mod tests {
         assert!(!ui_mode_matches(Some("chat"), "Task"));
         assert!(!ui_mode_matches(None, "task"));
 
+        assert!(web_model_matches(Some("Helium"), "Helium"));
+        assert!(web_model_matches(
+            Some("Everyday help Helium New"),
+            "helium"
+        ));
+        assert!(!web_model_matches(
+            Some("Everyday help Helium New"),
+            "Hydrogen"
+        ));
         assert!(web_model_matches(Some("Hydrogen"), "Hydrogen"));
         assert!(web_model_matches(
             Some("Everyday help 4 Hydrogen"),

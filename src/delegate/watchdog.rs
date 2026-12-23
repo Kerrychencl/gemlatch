@@ -564,7 +564,11 @@ pub(super) async fn prepare_delegate(
         let reasoning = reasoning.resolve(&opts.prompt);
         opts.task_reasoning = Some(reasoning);
         opts.ui_mode = Some("task".to_owned());
-        opts.web_model_candidates = vec![reasoning.web_model().to_owned()];
+        opts.web_model_candidates = reasoning
+            .web_model_candidates()
+            .iter()
+            .map(|model| (*model).to_owned())
+            .collect();
     }
     let selectors = DomSelectors::load_optional(opts.selectors_path.as_deref())
         .map_err(|err| DelegateError::new(DelegateErrorKind::LocalError, err.to_string()))?;
