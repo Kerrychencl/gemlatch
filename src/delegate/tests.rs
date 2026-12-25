@@ -354,6 +354,12 @@ fn refined_exit_codes_and_reasons_cover_all_states() {
     assert_eq!(DelegateErrorKind::CdpUnavailable.exit_code(), 12);
     assert_eq!(DelegateErrorKind::GateMismatch.exit_code(), 13);
     assert_eq!(exit_reason_for_code(14), "review_rejected");
+    assert_eq!(DelegateErrorKind::RateLimited.exit_code(), 15);
+    let unknown_kind = DelegateErrorKind::SendStateUnknown;
+    assert_eq!(unknown_kind.exit_code(), 16);
+    assert_eq!(unknown_kind.reason(), "send_state_unknown");
+    let unknown_reason = exit_reason_for_code(EXIT_SEND_STATE_UNKNOWN);
+    assert_eq!(unknown_reason, "send_state_unknown");
 }
 
 #[test]
@@ -458,6 +464,11 @@ fn parses_candidate_models_review_findings_and_batch_priority() {
     }
     assert_eq!(aggregate_batch_exit_code(&[2, 6, 15]), 15);
     assert_eq!(aggregate_batch_exit_code(&[4, 15]), 4);
+    assert_eq!(aggregate_batch_exit_code(&[2, 13, 16]), 16);
+    assert_eq!(aggregate_batch_exit_code(&[12, 16]), 12);
+    assert_eq!(aggregate_batch_exit_code(&[15, 16]), 15);
+    let blocks_unknown = super::batch::is_blocking_batch_exit(EXIT_SEND_STATE_UNKNOWN);
+    assert!(blocks_unknown);
     let encoded = serialize_bounded_batch_json(&huge_batch, 3072);
     assert!(encoded.len() <= 3072, "len={}", encoded.len());
     let val: Value = serde_json::from_str(&encoded).unwrap();
@@ -1154,4 +1165,29 @@ fn prepare_batch_submission_cross_workspace_root_and_per_item_roots() {
         prepared.checkpoint.items[1].workspace_root.as_ref(),
         Some(&canon_b)
     );
+}
+
+#[test]
+fn reconcile_task_preserves_send_state_unknown_exit_code() {
+    let task: crate::task_bus::TaskRecord = serde_json::from_value(serde_json::json!({
+        "task_id": "t_unknown_1",
+        "mode": "new",
+        "status": "failed",
+        "prompt": "test",
+        "created_at": "",
+        "updated_at": ""
+    }))
+    .unwrap();
+    let mut report = DelegateReport {
+        task_id: task.task_id.clone(),
+        status: TaskStatus::Failed,
+        exit_code: EXIT_SEND_STATE_UNKNOWN,
+        exit_reason: "send_state_unknown".into(),
+        send_phase: Some("send_state_unknown".into()),
+        ..Default::default()
+    };
+    report.reconcile_task(&task);
+    assert_eq!(report.exit_code, EXIT_SEND_STATE_UNKNOWN);
+    assert_eq!(report.exit_reason, "send_state_unknown");
+    assert_eq!(report.send_phase.as_deref(), Some("send_state_unknown"));
 }

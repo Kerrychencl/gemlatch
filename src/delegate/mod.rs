@@ -62,6 +62,7 @@ pub const EXIT_CDP_UNAVAILABLE: i32 = 12;
 pub const EXIT_GATE_MISMATCH: i32 = 13;
 pub const EXIT_REVIEW_REJECTED: i32 = 14;
 pub const EXIT_RATE_LIMITED: i32 = 15;
+pub const EXIT_SEND_STATE_UNKNOWN: i32 = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DelegateErrorKind {
@@ -71,6 +72,7 @@ pub enum DelegateErrorKind {
     WorkspaceConflict,
     CdpUnavailable,
     GateMismatch,
+    SendStateUnknown,
 }
 
 impl DelegateErrorKind {
@@ -82,6 +84,7 @@ impl DelegateErrorKind {
             Self::WorkspaceConflict => EXIT_WORKSPACE_CONFLICT,
             Self::CdpUnavailable => EXIT_CDP_UNAVAILABLE,
             Self::GateMismatch => EXIT_GATE_MISMATCH,
+            Self::SendStateUnknown => EXIT_SEND_STATE_UNKNOWN,
         }
     }
 
@@ -93,6 +96,7 @@ impl DelegateErrorKind {
             Self::WorkspaceConflict => "workspace_conflict",
             Self::CdpUnavailable => "cdp_unavailable",
             Self::GateMismatch => "gate_mismatch",
+            Self::SendStateUnknown => "send_state_unknown",
         }
     }
 }
@@ -160,6 +164,7 @@ pub fn exit_reason_for_code(code: i32) -> &'static str {
         EXIT_GATE_MISMATCH => "gate_mismatch",
         EXIT_REVIEW_REJECTED => "review_rejected",
         EXIT_RATE_LIMITED => "rate_limited",
+        EXIT_SEND_STATE_UNKNOWN => "send_state_unknown",
         _ => "local_error",
     }
 }

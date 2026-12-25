@@ -671,7 +671,15 @@ impl AgentTools {
                     res.command = command;
                     let (output, hits) = self.redactor.redact_counted(kind, &res.output_tail);
                     redacted += hits;
-                    res.output_tail = tail_utf8(&output, 4096);
+                    let compacted = crate::output_compactor::compact_acceptance_output(
+                        &res.command,
+                        &output,
+                        res.passed,
+                        4096,
+                    );
+                    let (safe_output, post_hits) = self.redactor.redact_counted(kind, &compacted);
+                    redacted += post_hits;
+                    res.output_tail = tail_utf8(&safe_output, 4096);
                     results.push(res);
                 }
                 if cancel.is_cancelled() {

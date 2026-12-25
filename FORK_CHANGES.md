@@ -12,7 +12,7 @@
 - **個人分叉倉庫**：`https://github.com/Kerrychencl/gemlatch-fast`
 - **上游原始倉庫**：`https://github.com/DicSeek/gemlatch`
 - **目前對齊的上游基準版本**：`v0.8.1`（`7a05394`，已包含上游 PR #58、#60、#61、#62 修復）
-- **核心合併版本**：`610173c`（個人分叉 PR #2）
+- **核心合併版本**：`610173c`（個人分叉 PR #2）；實戰穩定度修補於分支 `feat/fix-send-receipt-and-polish`（個人分叉 PR #3）
 - **外部依賴變動**：**0 個新增第三方套件**（完全純 Rust 實作，零額外執行環境依賴）
 
 ---
@@ -35,6 +35,14 @@
 | 框架感知輸出壓縮 | 自動去除終端機控制碼與進度條覆寫雜訊，先執行敏感資料遮罩再針對 Cargo、TSC、Pytest、Vitest/Jest、Go、Node 等工具精簡錯誤重點（支援指令可選 `compact` 開關）。 | `src/output_compactor.rs` `[新增]`、`src/tools/exec_delegate.rs` |
 | 平行唯讀檢查（`run_checks`）與強化快取 | 單次平行執行 1–12 組唯讀檢查並支援遇錯快停（即使關閉一般終端權限亦安全可用）；擴充驗證快取涵蓋更多只讀檢查工具，嚴格拒絕修改型參數，並對被 `.gitignore` 排除的原始碼變動自動失效防誤判。 | `src/tools/run_checks.rs` `[新增]`、`src/exec.rs`、`src/verification_cache.rs` |
 | 45 秒自動轉背景與任務管理（`shell_task`） | 指令可選 45 秒智慧等待，超時自動轉為受管背景任務並釋放鎖定，提供列出、查詢進度與乾淨終止行程樹功能。 | `src/tools/shell_tasks.rs` `[新增]`、`src/tools/exec_delegate.rs`、`tests/exec_hardening.rs` `[新增]` |
+
+### 第三波：實戰穩定度修補與輸出清理（PR #3）
+
+| 項目 | 個人版新增與修復內容 | 涉及檔案 |
+|---|---|---|
+| 送出狀態未明防空轉與結束碼拆分（P0） | 網頁端送出確認逾時（非明確遭攔截亦非授權卡片）時，不再立刻撤銷本機閘道任務，改保留原任務進入正常等待迴圈，待延遲領單或頁面出現匹配任務編號即自動接軌完成（零重複送出）；若等滿期限仍無回應才結束並回傳專屬結束碼 `16`（`send_state_unknown`），與瀏覽器真斷線的 `12`（`cdp_unavailable`）徹底區隔。 | `src/delegate/mod.rs`、`src/delegate/watchdog.rs`、`src/delegate/batch.rs`、`src/delegate/report.rs`、`src/delegate/tests.rs`、`tests/delegate_e2e.rs`、`tests/swarm_e2e.rs` |
+| 閘道內建提示詞補齊高速工具（P1） | 在委派觸發提示詞、唯讀交叉審查提示詞與多路併發 `task_id` 提醒中，補入 `batch_search`、`code_outline`（`skeleton` 模式）、`run_checks` 與 `shell_task`，讓網頁端 AI 主動使用新版工具並正確攜帶任務編號。 | `src/delegate/watchdog.rs`、`src/delegate/review.rs` |
+| 自動驗收輸出壓縮與 PowerShell 進度標籤過濾（P2） | 過濾 Windows PowerShell 5.1 產生的 `#< CLIXML` 與 `<Objs ...><Obj S="progress">...</Objs>` 進度雜訊（同時保留真實錯誤／警告與穿插文字），並將輸出壓縮器接上委派自動驗收管線，嚴格維持「先執行敏感資料遮罩、再壓縮截斷至 UTF-8 安全上限」。 | `src/output_compactor.rs`、`src/tools/exec_delegate.rs`、`tests/exec_hardening.rs` |
 
 ### 共用接口與個人雲端打包設定
 

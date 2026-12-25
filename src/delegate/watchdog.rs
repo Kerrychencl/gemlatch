@@ -183,6 +183,35 @@ impl DelegatePage<'_> {
         classify_dom_error(err).with_send_phase("sent")
     }
 
+    async fn confirm_send_delivered(&mut self) {
+        self.web_meta.send_phase = Some("sent".into());
+        let _ = patch_batch_item(self.opts, None, None, None, Some("sent"), None, None).await;
+    }
+
+    async fn mark_batch_send_state_unknown(&mut self) {
+        self.web_meta.send_phase = Some("send_state_unknown".into());
+        let _ = patch_batch_item(
+            self.opts,
+            None,
+            None,
+            None,
+            Some("send_state_unknown"),
+            None,
+            None,
+        )
+        .await;
+    }
+
+    async fn finish_send_state_unknown(&mut self, initial_error: &str) -> DelegateError {
+        self.mark_batch_send_state_unknown().await;
+        handle_dispatch_error(self.opts, self.task_id, true).await;
+        DelegateError::new(
+            DelegateErrorKind::SendStateUnknown,
+            format!("failed to confirm trigger prompt: {initial_error}"),
+        )
+        .with_send_phase("send_state_unknown")
+    }
+
     fn session(&self, target_id: String) -> DelegateSession {
         DelegateSession {
             target_id,
@@ -1132,7 +1161,7 @@ pub(super) async fn execute_prepared(
         Some(Box::pin(page.prepare_and_send(session.as_ref(), skip_mention)).await)
     };
     let prepare_and_send_ms = prepare_started.elapsed().as_millis() as u64;
-    let baseline = match prepare_outcome {
+    let preparation = match prepare_outcome {
         None => {
             drop(ui_guard);
             let before_send = page.web_meta.send_phase.is_none();
@@ -1141,7 +1170,10 @@ pub(super) async fn execute_prepared(
                 if opened_new_tab {
                     let _ = close_tab(opts.cdp_port, &target.id, Duration::from_secs(2)).await;
                 }
-            } else if page.web_meta.send_phase.as_deref() == Some("sending") {
+            } else if matches!(
+                page.web_meta.send_phase.as_deref(),
+                Some("sending" | "send_state_unknown")
+            ) {
                 page.web_meta.send_phase = Some("send_state_unknown".into());
                 let _ = patch_batch_item(
                     &opts,
@@ -1168,11 +1200,10 @@ pub(super) async fn execute_prepared(
                 dispatch_wait_started,
             ));
         }
-        Some(Ok(baseline)) => {
-            page.web_meta.send_phase = Some("sent".into());
+        Some(Ok(preparation)) => {
             page.web_meta.target_id = Some(target.id.clone());
             ui_guard.release_after_send(opts.launch_stagger_ms).await;
-            baseline
+            preparation
         }
         Some(Err(StartError::NeedsHuman {
             block,
@@ -1233,12 +1264,15 @@ pub(super) async fn execute_prepared(
     let ui_lock_held_ms = ui_hold_started.elapsed().as_millis() as u64;
     let cdp_dispatch_wait_ms = dispatch_wait_started.elapsed().as_millis() as u64;
     let mut session_state = page.session(target.id);
-    let mut last_saved_url = if is_specific_gemini_chat_url(&session_state.chat_url) {
+    let mut last_saved_url = if preparation.unconfirmed_send.is_none()
+        && is_specific_gemini_chat_url(&session_state.chat_url)
+    {
         session_state.chat_url.clone()
     } else {
         String::new()
     };
     if opts.persist_session
+        && preparation.unconfirmed_send.is_none()
         && let Some(root) = workspace_root.as_deref()
     {
         let _ = match task_scoped {
@@ -1250,7 +1284,8 @@ pub(super) async fn execute_prepared(
     let generation_started = Instant::now();
     let mut report = Box::pin(watchdog_loop(
         page,
-        baseline,
+        preparation.baseline,
+        preparation.unconfirmed_send,
         submitted.seq,
         &mut session_state,
         &mut last_saved_url,
@@ -1315,7 +1350,7 @@ impl DelegatePage<'_> {
         &mut self,
         session: Option<&DelegateSession>,
         skip_mention: bool,
-    ) -> Result<ReplyBaseline, StartError> {
+    ) -> Result<SendPreparation, StartError> {
         let Self {
             opts,
             cdp,
@@ -1510,17 +1545,13 @@ impl DelegatePage<'_> {
                     ),
                 )));
             }
+            baseline = ReplyBaseline::from(&verify);
             if verify.ui_mode.is_some() {
                 web_meta.ui_mode = verify.ui_mode;
             }
             if verify.web_model.is_some() {
                 web_meta.web_model = verify.web_model;
             }
-            baseline = ReplyBaseline {
-                replies: verify.reply_count,
-                fingerprint: verify.last_reply_fingerprint,
-                last_len: verify.last_reply_len,
-            };
         }
 
         if let Some(model) = web_meta.web_model.as_deref() {
@@ -1547,15 +1578,15 @@ impl DelegatePage<'_> {
         };
         let mut trigger = if opts.template.is_some_and(TaskTemplate::is_read_only) {
             format!(
-                "Please call gemlatch tool `get_pending_task` with task_id=\"{task_id}\" to read the full specification. Use only read-only tools and wrap the result in your final assistant message with the nonce delimiters from the task instructions."
+                "Please call gemlatch tool `get_pending_task` with task_id=\"{task_id}\" to read the full specification. Use only read-only tools (prefer `batch_search` for multi-query recon, `code_outline` with `mode: \"skeleton\"` for large files, and `run_checks` for read-only verification when helpful) and wrap the result in your final assistant message with the nonce delimiters from the task instructions."
             )
         } else if opts.allow_text_sentinel {
             format!(
-                "Please call gemlatch tool `get_pending_task` with task_id=\"{task_id}\" to read the full specification, complete the task using gemlatch tools (batch edits into minimal safe_patch calls with verification), and call `report_task_done` with task_id=\"{task_id}\" when finished. If report_task_done is unavailable, end your final message with a single line: GEMLATCH_DONE: {{\"task_id\":\"{task_id}\",\"status\":\"completed\",\"summary\":\"...\"}}"
+                "Please call gemlatch tool `get_pending_task` with task_id=\"{task_id}\" to read the full specification, complete the task using gemlatch tools (prefer `batch_search` for multi-query recon, `code_outline` with `mode: \"skeleton\"` for large files, `run_checks` for read-only verification, and minimal batched `safe_patch` calls), and call `report_task_done` with task_id=\"{task_id}\" when finished. If report_task_done is unavailable, end your final message with a single line: GEMLATCH_DONE: {{\"task_id\":\"{task_id}\",\"status\":\"completed\",\"summary\":\"...\"}}"
             )
         } else {
             format!(
-                "Please call gemlatch tool `get_pending_task` with task_id=\"{task_id}\" to read the full specification, complete the task using gemlatch tools (batch edits into minimal safe_patch calls with verification), and call `report_task_done` with task_id=\"{task_id}\" when finished."
+                "Please call gemlatch tool `get_pending_task` with task_id=\"{task_id}\" to read the full specification, complete the task using gemlatch tools (prefer `batch_search` for multi-query recon, `code_outline` with `mode: \"skeleton\"` for large files, `run_checks` for read-only verification, and minimal batched `safe_patch` calls), and call `report_task_done` with task_id=\"{task_id}\" when finished."
             )
         };
         if !validated_attachments.is_empty() {
@@ -1566,7 +1597,7 @@ impl DelegatePage<'_> {
         }
         if opts.require_task_id {
             trigger.push_str(&format!(
-                " IMPORTANT: Concurrent swarm mode is active. Pass task_id=\"{task_id}\" in EVERY gemlatch tool call (including workspace_snapshot, code_outline, code_search, batch_read, git_diff, safe_patch, scoped_exec, shell_exec, rollback_last, read_image, and report_task_done)."
+                " IMPORTANT: Concurrent swarm mode is active. Pass task_id=\"{task_id}\" in EVERY gemlatch tool call (including workspace_snapshot, code_outline, code_search, batch_search, batch_read, git_diff, safe_patch, run_checks, scoped_exec, shell_exec, shell_task, rollback_last, read_image, and report_task_done)."
             ));
         }
         let trigger = self.redactor.redact(TextKind::Source, &trigger);
@@ -1626,33 +1657,34 @@ impl DelegatePage<'_> {
                     classify_dom_error(err).with_send_phase("not_sent"),
                 ));
             }
-            web_meta.send_phase = Some("send_state_unknown".into());
-            let _ = patch_batch_item(
-                opts,
-                None,
-                None,
-                None,
-                Some("send_state_unknown"),
-                None,
-                None,
-            )
-            .await;
             if matches!(err, DomError::ApprovalRequired { .. }) {
+                web_meta.send_phase = Some("send_state_unknown".into());
+                let _ = patch_batch_item(
+                    opts,
+                    None,
+                    None,
+                    None,
+                    Some("send_state_unknown"),
+                    None,
+                    None,
+                )
+                .await;
                 return Err(StartError::from_dom(err));
             }
-            if !dispatch_claimed(opts.port, task_id).await {
-                return Err(StartError::Delegate(
-                    DelegateError::new(
-                        DelegateErrorKind::CdpUnavailable,
-                        format!("failed to confirm trigger prompt: {err}"),
-                    )
-                    .with_send_phase("send_state_unknown"),
-                ));
-            }
-            // The exact task was claimed despite the missing page acknowledgement.
-            // A known fresh landing may now bind the created chat once, but only
-            // when that page also exposes our exact task ID in its user turn.
+            // The prompt may still be in flight on Gemini Web (e.g. slow model
+            // startup or delayed DOM/URL transition). A known fresh landing may
+            // bind the created chat once it exposes our exact task ID.
             *allow_created_chat = is_fresh_gemini_app_url(current_url);
+            if !dispatch_claimed(opts.port, task_id).await {
+                // Keep the gateway task alive and keep any batch checkpoint item at
+                // "sending" while `watchdog_loop` watches for either a delayed
+                // gateway claim or a matching delayed page receipt.
+                web_meta.send_phase = Some("send_state_unknown".into());
+                return Ok(SendPreparation {
+                    baseline,
+                    unconfirmed_send: Some(err.to_string()),
+                });
+            }
         }
         web_meta.send_phase = Some("sent".into());
         if let Err(error) = patch_batch_item(opts, None, None, None, Some("sent"), None, None).await
@@ -1672,8 +1704,16 @@ impl DelegatePage<'_> {
                 error.with_send_phase("send_state_unknown"),
             ));
         }
-        Ok(baseline)
+        Ok(SendPreparation {
+            baseline,
+            unconfirmed_send: None,
+        })
     }
+}
+
+struct SendPreparation {
+    baseline: ReplyBaseline,
+    unconfirmed_send: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1681,6 +1721,8 @@ struct ReplyBaseline {
     replies: usize,
     fingerprint: u32,
     last_len: usize,
+    user_messages: usize,
+    generating: bool,
 }
 
 impl From<&PageProbe> for ReplyBaseline {
@@ -1689,8 +1731,44 @@ impl From<&PageProbe> for ReplyBaseline {
             replies: probe.reply_count,
             fingerprint: probe.last_reply_fingerprint,
             last_len: probe.last_reply_len,
+            user_messages: probe.user_message_count,
+            generating: probe.generating,
         }
     }
+}
+
+fn gateway_confirms_send(env: &TaskEnvelope, task_id: &str) -> bool {
+    env.task.task_id == task_id
+        && (env.task.claimed_at.is_some()
+            || env.mcp_heartbeat.total_calls_for_task > 0
+            || matches!(
+                env.task.status,
+                TaskStatus::Claimed
+                    | TaskStatus::Running
+                    | TaskStatus::Completed
+                    | TaskStatus::CompletedUnreported
+                    | TaskStatus::NeedsInput
+            ))
+}
+
+fn delayed_page_receipt_observed(
+    baseline: &ReplyBaseline,
+    probe: &PageProbe,
+    task_id: &str,
+    chat_url_bound: bool,
+) -> bool {
+    let has_new_turn_evidence = probe.user_message_count > baseline.user_messages
+        || probe.reply_count > baseline.replies
+        || (probe.reply_count > 0
+            && (probe.last_reply_fingerprint != baseline.fingerprint
+                || probe.last_reply_len != baseline.last_len))
+        || (probe.input_empty && probe.generating && !baseline.generating);
+    chat_url_bound
+        && has_new_turn_evidence
+        && probe
+            .last_user_task_id
+            .as_deref()
+            .is_none_or(|observed| observed == task_id)
 }
 
 #[cfg(any(test, windows, target_os = "macos", target_os = "linux"))]
@@ -1904,6 +1982,7 @@ impl AcceptanceDeadline {
 async fn watchdog_loop(
     mut page: DelegatePage<'_>,
     mut baseline: ReplyBaseline,
+    mut unconfirmed_send: Option<String>,
     mut last_seq: u64,
     session: &mut DelegateSession,
     last_saved_url: &mut String,
@@ -1927,6 +2006,8 @@ async fn watchdog_loop(
         let wait_ms = if read_only && (last_envelope.is_none() || stability.marked_since.is_some())
         {
             MARKED_SAMPLE.as_millis()
+        } else if unconfirmed_send.is_some() {
+            500
         } else {
             2000
         };
@@ -1958,16 +2039,21 @@ async fn watchdog_loop(
             }
         };
         let round = tokio::select! {
-            _ = cancel_fut => {
-                let _ = cancel_remote(page.opts.port, page.task_id, true).await;
-                return Ok(build_final_report(
-                    &page.report_context(last_envelope.as_ref()),
-                    TaskStatus::Cancelled,
-                    None,
-                    Some(cancel_reason.into()),
-                ).await);
+            _ = cancel_fut => None,
+            result = tokio::time::timeout_at(round_deadline.into(), async { tokio::try_join!(wait_fut, probe_fut) }) => Some(result),
+        };
+        let Some(round) = round else {
+            if unconfirmed_send.is_some() {
+                page.mark_batch_send_state_unknown().await;
             }
-            result = tokio::time::timeout_at(round_deadline.into(),async { tokio::try_join!(wait_fut, probe_fut) }) => result,
+            let _ = cancel_remote(page.opts.port, page.task_id, true).await;
+            return Ok(build_final_report(
+                &page.report_context(last_envelope.as_ref()),
+                TaskStatus::Cancelled,
+                None,
+                Some(cancel_reason.into()),
+            )
+            .await);
         };
         let round = match round {
             Ok(result) => result,
@@ -1981,7 +2067,14 @@ async fn watchdog_loop(
                 ))
                 .await
                 {
+                    if unconfirmed_send.is_some() && gateway_confirms_send(&env, page.task_id) {
+                        unconfirmed_send = None;
+                        page.confirm_send_delivered().await;
+                    }
                     if env.task.status.is_terminal() {
+                        if unconfirmed_send.is_some() {
+                            page.mark_batch_send_state_unknown().await;
+                        }
                         return Ok(build_final_report(
                             &page.report_context(Some(&env)),
                             env.task.status,
@@ -2003,6 +2096,9 @@ async fn watchdog_loop(
                         continue;
                     }
                 }
+                if let Some(reason) = unconfirmed_send.take() {
+                    return Err(page.finish_send_state_unknown(&reason).await);
+                }
                 return Ok(finish_timeout(
                     &page,
                     last_envelope.as_ref(),
@@ -2023,6 +2119,13 @@ async fn watchdog_loop(
                 if !bound && is_specific_gemini_chat_url(&probe.url) {
                     sleep_remainder(iter_started, Duration::from_millis(500)).await;
                     continue;
+                }
+                if unconfirmed_send.is_some() {
+                    if delayed_page_receipt_observed(&baseline, &probe, page.task_id, bound) {
+                        page.confirm_send_delivered().await;
+                    } else {
+                        page.mark_batch_send_state_unknown().await;
+                    }
                 }
                 if bound && probe.web_model.is_some() {
                     page.web_meta.web_model = probe.web_model.clone();
@@ -2046,11 +2149,24 @@ async fn watchdog_loop(
             )
         });
 
-        let task =
-            wait_res.map_err(|err| classify_http_error(&err, "Gateway observation failed"))?;
+        let task = wait_res.map_err(|err| {
+            let err = classify_http_error(&err, "Gateway observation failed");
+            if unconfirmed_send.is_some() {
+                err.with_send_phase("send_state_unknown")
+            } else {
+                err
+            }
+        })?;
         let env = task.value;
         last_seq = env.seq;
+        if unconfirmed_send.is_some() && gateway_confirms_send(&env, page.task_id) {
+            unconfirmed_send = None;
+            page.confirm_send_delivered().await;
+        }
         if env.task.status.is_terminal() {
+            if unconfirmed_send.is_some() {
+                page.mark_batch_send_state_unknown().await;
+            }
             page.refresh_chat_url(session, last_saved_url).await;
             let status = env.task.status;
             let reply = if has_partial_output(status) {
@@ -2072,6 +2188,14 @@ async fn watchdog_loop(
                 build_final_report(&page.report_context(Some(&env)), status, reply, None).await,
             );
         }
+        if unconfirmed_send.is_some()
+            && bound_probe
+            && let Ok(probe) = &probe_res
+            && delayed_page_receipt_observed(&baseline, &probe.value, page.task_id, bound_probe)
+        {
+            unconfirmed_send = None;
+            page.confirm_send_delivered().await;
+        }
         let now = Instant::now();
         let effective_deadline = deadline.observe(
             now,
@@ -2083,6 +2207,9 @@ async fn watchdog_loop(
         last_envelope = Some(env);
         round_deadline = effective_deadline;
         if now >= round_deadline {
+            if let Some(reason) = unconfirmed_send.take() {
+                return Err(page.finish_send_state_unknown(&reason).await);
+            }
             return Ok(finish_timeout(
                 &page,
                 last_envelope.as_ref(),
@@ -2093,13 +2220,33 @@ async fn watchdog_loop(
 
         let probe = match probe_res {
             Ok(probe) => probe,
-            Err(err) => return Err(page.cdp_monitor_error(err).await),
+            Err(err) => {
+                if let Some(reason) = unconfirmed_send.take() {
+                    return Err(page
+                        .finish_send_state_unknown(&format!("{reason}; CDP probe failed: {err}"))
+                        .await);
+                }
+                return Err(page.cdp_monitor_error(err).await);
+            }
         };
         if !bound_probe {
             // Keep observing the exact task bus receipt, but never consume an
             // unrelated browser reply or send a follow-up into that conversation.
             stability.reset_idle();
             sleep_remainder(iter_started, Duration::from_millis(500)).await;
+            continue;
+        }
+        if unconfirmed_send.is_some() {
+            // Still waiting for either a delayed gateway claim or a matching
+            // page receipt; never treat pre-existing page content as a reply or
+            // dispatch a follow-up nudge before delivery is confirmed.
+            stability.reset_idle();
+            sleep_remainder(
+                iter_started,
+                Duration::from_millis(500)
+                    .min(round_deadline.saturating_duration_since(iter_started)),
+            )
+            .await;
             continue;
         }
         if task.recovered || probe.recovered {
@@ -2615,8 +2762,9 @@ async fn finish_with_fallback(
 #[cfg(test)]
 mod tests {
     use super::{
-        AcceptanceDeadline, Duration, HumanBlock, Instant, McpHeartbeat, PageProbe, ReplyStability,
-        desktop_notify_disabled,
+        AcceptanceDeadline, Duration, HumanBlock, Instant, McpHeartbeat, PageProbe, ReplyBaseline,
+        ReplyStability, TaskEnvelope, TaskStatus, delayed_page_receipt_observed,
+        desktop_notify_disabled, gateway_confirms_send, json,
     };
 
     #[test]
@@ -2837,5 +2985,93 @@ mod tests {
             super::extract_approval_tool("Let Gemini use rm -rf /; bad?"),
             None
         );
+    }
+
+    #[test]
+    fn gateway_confirms_send_requires_claim_or_active_progress() {
+        let make_env = |task_id: &str, status: &str, claimed_at: Option<&str>, calls: u64| {
+            serde_json::from_value::<TaskEnvelope>(json!({
+                "seq": 1,
+                "task": {
+                    "task_id": task_id,
+                    "mode": "new",
+                    "status": status,
+                    "prompt": "test",
+                    "created_at": "",
+                    "claimed_at": claimed_at,
+                    "updated_at": ""
+                },
+                "mcp_heartbeat": {
+                    "in_flight_calls": 0,
+                    "total_calls_for_task": calls,
+                    "recent_tools": []
+                }
+            }))
+            .unwrap()
+        };
+
+        let pending = make_env("t1", "pending", None, 0);
+        let cancelled = make_env("t1", "cancelled", None, 0);
+        let other = make_env("other", "claimed", Some("2026-01-01T00:00:00Z"), 1);
+        let claimed = make_env("t1", "pending", Some("2026-01-01T00:00:00Z"), 0);
+        let active_call = make_env("t1", "pending", None, 1);
+
+        assert!(!gateway_confirms_send(&pending, "t1"));
+        assert!(!gateway_confirms_send(&cancelled, "t1"));
+        assert!(!gateway_confirms_send(&other, "t1"));
+        assert!(gateway_confirms_send(&claimed, "t1"));
+        assert!(gateway_confirms_send(&active_call, "t1"));
+        for status in [
+            TaskStatus::Claimed,
+            TaskStatus::Running,
+            TaskStatus::Completed,
+            TaskStatus::CompletedUnreported,
+            TaskStatus::NeedsInput,
+        ] {
+            let mut env = make_env("t1", "pending", None, 0);
+            env.task.status = status;
+            assert!(gateway_confirms_send(&env, "t1"), "status={status:?}");
+        }
+    }
+
+    #[test]
+    fn delayed_page_receipt_requires_bound_chat_new_turn_and_matching_task_id() {
+        let baseline = ReplyBaseline {
+            replies: 0,
+            fingerprint: 0,
+            last_len: 0,
+            user_messages: 0,
+            generating: false,
+        };
+        let mut probe = PageProbe {
+            input_empty: true,
+            last_user_task_id: Some("t1".into()),
+            ..Default::default()
+        };
+        let check = |base: &ReplyBaseline, p: &PageProbe, bound: bool| {
+            delayed_page_receipt_observed(base, p, "t1", bound)
+        };
+        // Cleared input alone (even with matching task_id) is not new-turn evidence.
+        assert!(!check(&baseline, &probe, true));
+
+        // New user message confirms delivery when chat URL is bound and task_id matches.
+        probe.user_message_count = 1;
+        assert!(check(&baseline, &probe, true));
+        assert!(!check(&baseline, &probe, false));
+
+        // Conflicting task_id must never confirm delivery.
+        probe.last_user_task_id = Some("other".into());
+        assert!(!check(&baseline, &probe, true));
+
+        // New generation confirms delivery, but pre-existing generation does not.
+        probe.user_message_count = 0;
+        probe.last_user_task_id = None;
+        probe.generating = true;
+        assert!(check(&baseline, &probe, true));
+        let busy_baseline = ReplyBaseline {
+            generating: true,
+            ..baseline
+        };
+        assert!(!check(&busy_baseline, &probe, true));
     }
 }
