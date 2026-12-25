@@ -1545,13 +1545,13 @@ impl DelegatePage<'_> {
                     ),
                 )));
             }
+            baseline = ReplyBaseline::from(&verify);
             if verify.ui_mode.is_some() {
                 web_meta.ui_mode = verify.ui_mode;
             }
             if verify.web_model.is_some() {
                 web_meta.web_model = verify.web_model;
             }
-            baseline = ReplyBaseline::from(&verify);
         }
 
         if let Some(model) = web_meta.web_model.as_deref() {
@@ -2122,7 +2122,6 @@ async fn watchdog_loop(
                 }
                 if unconfirmed_send.is_some() {
                     if delayed_page_receipt_observed(&baseline, &probe, page.task_id, bound) {
-                        unconfirmed_send = None;
                         page.confirm_send_delivered().await;
                     } else {
                         page.mark_batch_send_state_unknown().await;

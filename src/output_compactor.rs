@@ -207,7 +207,10 @@ pub(crate) fn strip_powershell_clixml(text: &str) -> String {
         let (inner, block_end) = match text[after_open..].find("</Objs>") {
             Some(close_rel) => {
                 let close_start = after_open + close_rel;
-                (&text[after_open..close_start], close_start + "</Objs>".len())
+                (
+                    &text[after_open..close_start],
+                    close_start + "</Objs>".len(),
+                )
             }
             None => {
                 // Truncated CLIXML block without a closing tag: strip to end of line.

@@ -510,37 +510,40 @@ async fn spawn_mock_chrome(
                                     approval_detected = true;
                                 }
                             }
-                            let reply =
-                                match &mode {
-                                    MockMode::ApprovalCard if approval_detected => {
-                                        Some(APPROVAL_PARTIAL.to_owned())
-                                    }
-                                    MockMode::DriftAfterSend if post_send_probes > 1 => {
-                                        Some("UNRELATED PRIVATE REPLY?".into())
-                                    }
-                                    MockMode::TimeoutGenerating if prompt_sent => {
-                                        Some(TIMEOUT_PARTIAL.to_owned())
-                                    }
-                                    MockMode::FallbackReply(r) if prompt_sent => {
-                                        let tid = last_task_id.lock().unwrap();
-                                        Some(r.replace(
+                            let reply = match &mode {
+                                MockMode::ApprovalCard if approval_detected => {
+                                    Some(APPROVAL_PARTIAL.to_owned())
+                                }
+                                MockMode::DriftAfterSend if post_send_probes > 1 => {
+                                    Some("UNRELATED PRIVATE REPLY?".into())
+                                }
+                                MockMode::TimeoutGenerating if prompt_sent => {
+                                    Some(TIMEOUT_PARTIAL.to_owned())
+                                }
+                                MockMode::FallbackReply(r) if prompt_sent => {
+                                    let tid = last_task_id.lock().unwrap();
+                                    Some(
+                                        r.replace(
                                             "{{TASK_ID}}",
                                             tid.as_deref().unwrap_or_default(),
-                                        ))
-                                    }
-                                    MockMode::DelayedPageReceiptAfterAmbiguousSend
-                                        if send_clicked && post_send_probes >= 3 =>
-                                    {
-                                        let tid = last_task_id.lock().unwrap();
-                                        Some(format!(
-                                            "Done.\nGEMLATCH_DONE: {{\"task_id\":\"{}\",\"status\":\"completed\",\"summary\":\"Recovered via delayed page receipt\"}}",
-                                            tid.as_deref().unwrap_or_default()
-                                        ))
-                                    }
-                                    _ => nonce_replies.lock().unwrap().as_ref().map(|replies| {
-                                        replies[usize::from(send_count > 1)].clone()
-                                    }),
-                                };
+                                        ),
+                                    )
+                                }
+                                MockMode::DelayedPageReceiptAfterAmbiguousSend
+                                    if send_clicked && post_send_probes >= 3 =>
+                                {
+                                    let tid = last_task_id.lock().unwrap();
+                                    Some(format!(
+                                        "Done.\nGEMLATCH_DONE: {{\"task_id\":\"{}\",\"status\":\"completed\",\"summary\":\"Recovered via delayed page receipt\"}}",
+                                        tid.as_deref().unwrap_or_default()
+                                    ))
+                                }
+                                _ => nonce_replies
+                                    .lock()
+                                    .unwrap()
+                                    .as_ref()
+                                    .map(|replies| replies[usize::from(send_count > 1)].clone()),
+                            };
                             let val = if expr.contains("loginRedirect") {
                                 let login_redirect = matches!(mode, MockMode::LoginRedirect);
                                 let reply_count = reply
