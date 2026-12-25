@@ -158,6 +158,8 @@ enum MockMode {
     SwitchedConversation,
     LostSendConfirmation,
     LostSendButClaimed,
+    LateClaimAfterAmbiguousSend,
+    DelayedPageReceiptAfterAmbiguousSend,
     DriftAfterSend,
     MissingMentionChip,
     AutoChippedMention,
@@ -441,6 +443,8 @@ async fn spawn_mock_chrome(
                                     mode,
                                     MockMode::LostSendConfirmation
                                         | MockMode::LostSendButClaimed
+                                        | MockMode::LateClaimAfterAmbiguousSend
+                                        | MockMode::DelayedPageReceiptAfterAmbiguousSend
                                         | MockMode::DriftAfterSend
                                         | MockMode::MissingMentionChip
                                         | MockMode::AutoChippedMention
@@ -454,11 +458,26 @@ async fn spawn_mock_chrome(
                                 post_send_probes += 1;
                                 if matches!(
                                     mode,
-                                    MockMode::LostSendConfirmation | MockMode::LostSendButClaimed
+                                    MockMode::LostSendConfirmation
+                                        | MockMode::LostSendButClaimed
+                                        | MockMode::LateClaimAfterAmbiguousSend
+                                        | MockMode::DelayedPageReceiptAfterAmbiguousSend
                                 ) && post_send_probes == 1
                                 {
                                     // Keep the connection usable but drop this observation reply.
                                     continue;
+                                }
+                                if matches!(mode, MockMode::LateClaimAfterAmbiguousSend)
+                                    && post_send_probes == 2
+                                    && let Some(tid) = last_task_id.lock().unwrap().clone()
+                                {
+                                    let key = gw_key.clone();
+                                    let mode = mode.clone();
+                                    let nonce_replies = nonce_replies.clone();
+                                    tokio::spawn(async move {
+                                        respond_to_task(gw_port, &key, &tid, mode, &nonce_replies)
+                                            .await;
+                                    });
                                 }
                                 if matches!(mode, MockMode::ApprovalCard)
                                     && post_send_probes > 1
@@ -507,6 +526,15 @@ async fn spawn_mock_chrome(
                                         Some(r.replace(
                                             "{{TASK_ID}}",
                                             tid.as_deref().unwrap_or_default(),
+                                        ))
+                                    }
+                                    MockMode::DelayedPageReceiptAfterAmbiguousSend
+                                        if send_clicked && post_send_probes >= 3 =>
+                                    {
+                                        let tid = last_task_id.lock().unwrap();
+                                        Some(format!(
+                                            "Done.\nGEMLATCH_DONE: {{\"task_id\":\"{}\",\"status\":\"completed\",\"summary\":\"Recovered via delayed page receipt\"}}",
+                                            tid.as_deref().unwrap_or_default()
                                         ))
                                     }
                                     _ => nonce_replies.lock().unwrap().as_ref().map(|replies| {
@@ -560,6 +588,15 @@ async fn spawn_mock_chrome(
                                     "https://gemini.google.com/app/unrelated"
                                 } else if opened_fresh && !send_clicked {
                                     "https://gemini.google.com/app"
+                                } else if matches!(
+                                    mode,
+                                    MockMode::DelayedPageReceiptAfterAmbiguousSend
+                                ) {
+                                    if send_clicked && post_send_probes >= 3 {
+                                        "https://gemini.google.com/app/session_delayed_receipt"
+                                    } else {
+                                        "https://gemini.google.com/app"
+                                    }
                                 } else if matches!(mode, MockMode::RedirectToSpecificChat) {
                                     if send_clicked {
                                         "https://gemini.google.com/app/9f3eb000901ad530"
@@ -588,12 +625,35 @@ async fn spawn_mock_chrome(
                                     "captcha_or_rate_limit": false,
                                     "input_ready": !login_redirect,
                                     "input_empty": !matches!(mode, MockMode::ExistingDraft) && (!prompt_sent || send_clicked),
-                                    "user_message_count": if !matches!(mode, MockMode::LostSendConfirmation) && (!matches!(mode, MockMode::DelayedSendConfirmation) || post_send_probes >= 8) { send_count } else { 0 },
+                                    "user_message_count": if !matches!(
+                                        mode,
+                                        MockMode::LostSendConfirmation
+                                            | MockMode::LateClaimAfterAmbiguousSend
+                                    ) && (!matches!(mode, MockMode::DelayedSendConfirmation)
+                                        || post_send_probes >= 8)
+                                        && (!matches!(
+                                            mode,
+                                            MockMode::DelayedPageReceiptAfterAmbiguousSend
+                                        ) || post_send_probes >= 3)
+                                    {
+                                        send_count
+                                    } else {
+                                        0
+                                    },
                                     "send_enabled": !matches!(mode, MockMode::PreviousGenerating),
                                     "generating": matches!(mode, MockMode::PreviousGenerating) || (send_clicked && matches!(mode, MockMode::TimeoutGenerating)),
                                     "approval_card_visible": approval_detected,
                                     "reply_count": reply_count,
-                                    "last_user_task_id": if send_clicked { last_task_id.lock().unwrap().clone() } else { None },
+                                    "last_user_task_id": if send_clicked
+                                        && (!matches!(
+                                            mode,
+                                            MockMode::DelayedPageReceiptAfterAmbiguousSend
+                                        ) || post_send_probes >= 3)
+                                    {
+                                        last_task_id.lock().unwrap().clone()
+                                    } else {
+                                        None
+                                    },
                                     "last_reply_len": reply_text.trim().len(),
                                     "last_reply_preview": reply_text.trim(),
                                     "ui_mode": ui_mode,
@@ -676,8 +736,11 @@ async fn spawn_mock_chrome(
                                 && expr.contains(".trim().length === 0")
                             {
                                 json!(post_send_probes >= 8)
-                            } else if matches!(mode, MockMode::LostSendConfirmation)
-                                && expr.contains(".trim().length === 0")
+                            } else if matches!(
+                                mode,
+                                MockMode::LostSendConfirmation
+                                    | MockMode::LateClaimAfterAmbiguousSend
+                            ) && expr.contains(".trim().length === 0")
                             {
                                 json!(false)
                             } else {
@@ -1593,12 +1656,13 @@ async fn delegate_stops_after_losing_initial_send_confirmation() {
     .await;
     assert_eq!(
         out.status.code(),
-        Some(12),
+        Some(16),
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
     let result: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(result["reason"], "cdp_unavailable");
+    assert_eq!(result["reason"], "send_state_unknown");
+    assert_eq!(result["send_phase"], "send_state_unknown");
     assert!(
         result["detail"]
             .as_str()
@@ -1610,6 +1674,90 @@ async fn delegate_stops_after_losing_initial_send_confirmation() {
     assert_eq!(requests.len(), 2, "{requests:?}");
     assert!(requests[0].contains("get_pending_task"));
     assert_eq!(requests[1], "mock send click");
+}
+
+#[tokio::test]
+async fn delegate_recovers_from_ambiguous_send_when_gateway_claim_arrives_late() {
+    let gw = GatewayGuard::spawn(true).await;
+    let mode = MockMode::LateClaimAfterAmbiguousSend;
+    let (cdp_port, requests) = spawn_mock_chrome(gw.port, gw.key.clone(), mode).await;
+    let out = run_cli(vec![
+        "delegate".into(),
+        "--prompt".into(),
+        "Recover via late claim".into(),
+        "--port".into(),
+        gw.port.to_string(),
+        "--cdp-port".into(),
+        cdp_port.to_string(),
+        "--timeout-sec".into(),
+        "20".into(),
+    ])
+    .await;
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["status"], "completed");
+    assert_eq!(report["send_phase"], "sent");
+    assert!(gw.active_task_id().await.is_none());
+    let requests = requests.lock().unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|entry| entry.as_str() == "mock send click")
+            .count(),
+        1,
+        "{requests:?}"
+    );
+}
+
+#[tokio::test]
+async fn delegate_recovers_from_ambiguous_send_via_delayed_page_receipt() {
+    let gw = GatewayGuard::spawn(true).await;
+    let mode = MockMode::DelayedPageReceiptAfterAmbiguousSend;
+    let (cdp_port, requests) = spawn_mock_chrome(gw.port, gw.key.clone(), mode).await;
+    let out = run_cli(vec![
+        "delegate".into(),
+        "--prompt".into(),
+        "Recover via delayed page receipt".into(),
+        "--new-chat".into(),
+        "--allow-text-sentinel".into(),
+        "--no-nudge".into(),
+        "--port".into(),
+        gw.port.to_string(),
+        "--cdp-port".into(),
+        cdp_port.to_string(),
+        "--timeout-sec".into(),
+        "20".into(),
+    ])
+    .await;
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["status"], "completed");
+    assert_eq!(report["send_phase"], "sent");
+    let expected_url = "https://gemini.google.com/app/session_delayed_receipt";
+    assert_eq!(report["chat_url"], expected_url);
+    assert_eq!(report["summary"], "Recovered via delayed page receipt");
+    assert!(gw.active_task_id().await.is_none());
+    let requests = requests.lock().unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|entry| entry.as_str() == "mock send click")
+            .count(),
+        1,
+        "{requests:?}"
+    );
 }
 
 #[tokio::test]

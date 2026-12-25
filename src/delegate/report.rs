@@ -174,8 +174,8 @@ impl DelegateReport {
                 self.exit_code,
                 super::EXIT_REVIEW_REJECTED | super::EXIT_NEEDS_HUMAN
             );
-        let worker_failed =
-            task.status == TaskStatus::Failed && matches!(self.exit_code, 1 | 10..=13);
+        let worker_failed = task.status == TaskStatus::Failed
+            && matches!(self.exit_code, 1 | 10..=13 | super::EXIT_SEND_STATE_UNKNOWN);
         if !review_rejected && !worker_failed {
             self.exit_code = exit_code_for_status(task.status);
         }

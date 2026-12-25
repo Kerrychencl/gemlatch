@@ -2155,7 +2155,12 @@ async fn swarm_send_state_unknown_is_not_resent_on_resume() {
         &manifest_path,
         json!({
             "tasks": [
-                { "id": "t_unknown", "prompt": "Unconfirmed prompt send", "access": "write" }
+                {
+                    "id": "t_unknown",
+                    "prompt": "Unconfirmed prompt send",
+                    "access": "write",
+                    "timeout_sec": 5
+                }
             ]
         })
         .to_string(),
@@ -2176,7 +2181,7 @@ async fn swarm_send_state_unknown_is_not_resent_on_resume() {
         "json".into(),
     ])
     .await;
-    let report1 = cli_json(&out1, 12);
+    let report1 = cli_json(&out1, 16);
     assert_eq!(report1["status"], "paused");
     let batch_id = report1["batch_id"].as_str().unwrap();
     assert_eq!(report1["items"][0]["send_phase"], "send_state_unknown");
@@ -2208,7 +2213,7 @@ async fn swarm_send_state_unknown_is_not_resent_on_resume() {
         "json".into(),
     ])
     .await;
-    let report2 = cli_json(&out2, 12);
+    let report2 = cli_json(&out2, 16);
     assert_eq!(report2["items"][0]["send_phase"], "send_state_unknown");
     assert_eq!(
         cdp.state.lock().unwrap().total_sends,
@@ -2686,9 +2691,9 @@ async fn swarm_resume_never_replays_crashed_running_item_without_task_id() {
         "json".into(),
     ])
     .await;
-    // Item 1 becomes send_state_unknown (EXIT_CDP_UNAVAILABLE), item 2 completes (0).
-    let cdp_err_code = gemlatch::delegate::EXIT_CDP_UNAVAILABLE;
-    let report = cli_json(&out, cdp_err_code);
+    // Item 1 becomes send_state_unknown (EXIT_SEND_STATE_UNKNOWN), item 2 completes (0).
+    let unknown_send_code = gemlatch::delegate::EXIT_SEND_STATE_UNKNOWN;
+    let report = cli_json(&out, unknown_send_code);
     let upgraded: BatchCheckpoint =
         serde_json::from_slice(&fs::read(checkpoint_path).unwrap()).unwrap();
     assert_eq!(upgraded.schema_version, BATCH_CHECKPOINT_SCHEMA_VERSION);
@@ -2703,7 +2708,7 @@ async fn swarm_resume_never_replays_crashed_running_item_without_task_id() {
     assert_eq!(item0["status"], "completed");
     assert_eq!(item1["status"], "send_state_unknown");
     assert_eq!(item1["send_phase"], "send_state_unknown");
-    assert_eq!(item1["exit_code"], cdp_err_code);
+    assert_eq!(item1["exit_code"], unknown_send_code);
     assert_eq!(item1["exit_reason"], "send_state_unknown");
     assert_eq!(item2["status"], "completed");
     assert_eq!(item2["exit_code"], 0);
@@ -2744,7 +2749,7 @@ async fn swarm_resume_never_replays_crashed_running_item_without_task_id() {
     .unwrap();
     assert_eq!(final_cp.items[1].status, "send_state_unknown");
     assert_eq!(final_cp.items[1].send_phase, "send_state_unknown");
-    assert_eq!(final_cp.items[1].exit_code, Some(cdp_err_code));
+    assert_eq!(final_cp.items[1].exit_code, Some(unknown_send_code));
     assert_eq!(final_cp.items[2].status, "completed");
     assert_eq!(final_cp.items[2].send_phase, "sent");
     assert!(final_cp.items[2].task_id.is_some());

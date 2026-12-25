@@ -32,8 +32,8 @@ use super::{
     DelegateError, DelegateErrorKind, EXIT_CANCELLED, EXIT_CDP_UNAVAILABLE, EXIT_COMPLETED,
     EXIT_COMPLETED_UNREPORTED, EXIT_FAILED, EXIT_GATE_MISMATCH, EXIT_GATEWAY_UNREACHABLE,
     EXIT_LOCAL_ERROR, EXIT_NEEDS_HUMAN, EXIT_NEEDS_INPUT, EXIT_RATE_LIMITED, EXIT_REVIEW_REJECTED,
-    EXIT_TIMED_OUT, EXIT_WORKSPACE_CONFLICT, OutputFormat, emit_error_json, exit_reason_for_code,
-    parse_web_model_candidates,
+    EXIT_SEND_STATE_UNKNOWN, EXIT_TIMED_OUT, EXIT_WORKSPACE_CONFLICT, OutputFormat,
+    emit_error_json, exit_reason_for_code, parse_web_model_candidates,
 };
 
 pub const DEFAULT_MAX_PARALLEL: usize = 1;
@@ -614,10 +614,11 @@ fn generate_batch_id() -> String {
 
 pub fn batch_exit_code_priority(code: i32) -> u8 {
     match code {
-        EXIT_NEEDS_HUMAN => 13,
-        EXIT_RATE_LIMITED => 12,
-        EXIT_GATEWAY_UNREACHABLE => 11,
-        EXIT_CDP_UNAVAILABLE => 10,
+        EXIT_NEEDS_HUMAN => 14,
+        EXIT_RATE_LIMITED => 13,
+        EXIT_GATEWAY_UNREACHABLE => 12,
+        EXIT_CDP_UNAVAILABLE => 11,
+        EXIT_SEND_STATE_UNKNOWN => 10,
         EXIT_GATE_MISMATCH => 9,
         EXIT_WORKSPACE_CONFLICT => 8,
         EXIT_REVIEW_REJECTED => 7,
@@ -643,7 +644,11 @@ pub fn aggregate_batch_exit_code(codes: &[i32]) -> i32 {
 pub(super) fn is_blocking_batch_exit(code: i32) -> bool {
     matches!(
         code,
-        EXIT_NEEDS_HUMAN | EXIT_GATEWAY_UNREACHABLE | EXIT_CDP_UNAVAILABLE | EXIT_RATE_LIMITED
+        EXIT_NEEDS_HUMAN
+            | EXIT_GATEWAY_UNREACHABLE
+            | EXIT_CDP_UNAVAILABLE
+            | EXIT_SEND_STATE_UNKNOWN
+            | EXIT_RATE_LIMITED
     )
 }
 
@@ -1999,7 +2004,7 @@ fn build_item_delegate_options(
 fn mark_item_send_state_unknown(cp_item: &mut BatchCheckpointItem, summary: &str) {
     cp_item.status = "send_state_unknown".into();
     cp_item.send_phase = "send_state_unknown".into();
-    cp_item.exit_code = Some(EXIT_CDP_UNAVAILABLE);
+    cp_item.exit_code = Some(EXIT_SEND_STATE_UNKNOWN);
     cp_item.exit_reason = Some("send_state_unknown".into());
     if cp_item.summary.is_none() {
         cp_item.summary = Some(summary.to_owned());
