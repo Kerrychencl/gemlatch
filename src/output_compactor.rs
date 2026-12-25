@@ -13,6 +13,8 @@ use crate::redact::{Redactor, TextKind};
 pub(crate) const DEFAULT_COMPACT_MAX_BYTES: usize = 8 * 1024;
 const MIN_COMPACT_MAX_BYTES: usize = 256;
 const MAX_COMPACT_MAX_BYTES: usize = 64 * 1024;
+const CLIXML_MARKER: &str = "#< CLIXML";
+const CLIXML_NS: &str = "schemas.microsoft.com/powershell/2004/04";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OutputFramework {
@@ -123,8 +125,9 @@ static GENERIC_ERROR_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("static generic error")
 });
 
-/// Strip ANSI escape sequences and resolve `\r` progress-bar overwrites and
-/// terminal line-erase sequences (`\x1b[2K`, `\x1b[0K`, `\x1b[K`).
+/// Strip ANSI escape sequences, PowerShell CLIXML noise, and resolve `\r`
+/// progress-bar overwrites and terminal line-erase sequences (`\x1b[2K`,
+/// `\x1b[0K`, `\x1b[K`).
 pub(crate) fn strip_ansi_and_progress(raw: &str) -> String {
     let normalized = raw.replace("\r\n", "\n");
     let mut out_lines = Vec::new();
@@ -161,7 +164,291 @@ pub(crate) fn strip_ansi_and_progress(raw: &str) -> String {
         out_lines.push(current);
     }
 
-    out_lines.join("\n").trim_end().to_owned()
+    let joined = out_lines.join("\n");
+    strip_powershell_clixml(&joined).trim_end().to_owned()
+}
+
+/// Strip Windows PowerShell CLIXML serialization markers (`#< CLIXML`) and
+/// `<Objs ... xmlns="http://schemas.microsoft.com/powershell/2004/04">...</Objs>`
+/// blocks. Progress/information/verbose/debug records are removed, while
+/// meaningful `<S S="Error">`, `<S S="warning">`, and `<Obj S="error"|"warning">`
+/// messages are preserved alongside any interleaved plain text lines.
+pub(crate) fn strip_powershell_clixml(text: &str) -> String {
+    if !text.contains(CLIXML_MARKER) && !text.contains(CLIXML_NS) {
+        return text.to_owned();
+    }
+
+    let mut stage = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    while cursor < text.len() {
+        let Some(rel) = text[cursor..].find("<Objs") else {
+            stage.push_str(&text[cursor..]);
+            break;
+        };
+        let tag_start = cursor + rel;
+        let rest = &text[tag_start..];
+        let is_objs_tag = rest
+            .as_bytes()
+            .get(5)
+            .is_some_and(|b| b.is_ascii_whitespace() || *b == b'>');
+        let Some(open_gt) = rest.find('>') else {
+            stage.push_str(&text[cursor..]);
+            break;
+        };
+        let open_tag = &rest[..=open_gt];
+        if !is_objs_tag || !open_tag.contains(CLIXML_NS) {
+            let next = tag_start + open_gt + 1;
+            stage.push_str(&text[cursor..next]);
+            cursor = next;
+            continue;
+        }
+
+        let after_open = tag_start + open_gt + 1;
+        let (inner, block_end) = match text[after_open..].find("</Objs>") {
+            Some(close_rel) => {
+                let close_start = after_open + close_rel;
+                (&text[after_open..close_start], close_start + "</Objs>".len())
+            }
+            None => {
+                // Truncated CLIXML block without a closing tag: strip to end of line.
+                let line_end = text[after_open..]
+                    .find('\n')
+                    .map_or(text.len(), |nl| after_open + nl);
+                (&text[after_open..line_end], line_end)
+            }
+        };
+
+        let extracted = extract_clixml_messages(inner);
+        stage.push_str(&text[cursor..tag_start]);
+
+        if extracted.is_empty() {
+            let line_prefix_blank = stage
+                .rsplit_once('\n')
+                .map_or(stage.as_str(), |(_, tail)| tail)
+                .trim()
+                .is_empty();
+            let rest_after = &text[block_end..];
+            let nl_len = if rest_after.starts_with("\r\n") {
+                2
+            } else if rest_after.starts_with('\n') {
+                1
+            } else {
+                0
+            };
+            let at_eof = rest_after.is_empty();
+            if line_prefix_blank && (nl_len > 0 || at_eof) {
+                if let Some(last_nl) = stage.rfind('\n') {
+                    stage.truncate(last_nl + 1);
+                } else {
+                    stage.clear();
+                }
+                if nl_len > 0 {
+                    cursor = block_end + nl_len;
+                } else {
+                    if stage.ends_with("\r\n") {
+                        stage.truncate(stage.len() - 2);
+                    } else if stage.ends_with('\n') {
+                        stage.pop();
+                    }
+                    cursor = block_end;
+                }
+            } else {
+                cursor = block_end;
+            }
+        } else {
+            if !stage.is_empty() && !stage.ends_with('\n') {
+                stage.push('\n');
+            }
+            stage.push_str(&extracted);
+            if !text[block_end..].is_empty() && !text[block_end..].starts_with(['\r', '\n']) {
+                stage.push('\n');
+            }
+            cursor = block_end;
+        }
+    }
+
+    let mut out_lines = Vec::new();
+    for line in stage.split('\n') {
+        if line.trim() == CLIXML_MARKER {
+            continue;
+        }
+        if let Some(stripped) = line.strip_prefix(CLIXML_MARKER) {
+            out_lines.push(stripped);
+        } else {
+            out_lines.push(line);
+        }
+    }
+
+    out_lines.join("\n")
+}
+
+fn extract_clixml_messages(inner: &str) -> String {
+    let mut messages = Vec::new();
+    let mut pos = 0usize;
+    let bytes = inner.as_bytes();
+
+    while pos < bytes.len() {
+        let Some(rel) = inner[pos..].find('<') else {
+            break;
+        };
+        let lt = pos + rel;
+        let rest = &inner[lt..];
+
+        if rest.starts_with("<Obj")
+            && rest
+                .as_bytes()
+                .get(4)
+                .is_some_and(|b| b.is_ascii_whitespace() || *b == b'>' || *b == b'/')
+        {
+            let Some(open_gt) = rest.find('>') else {
+                break;
+            };
+            let open_tag = &rest[..=open_gt];
+            let after_open = lt + open_gt + 1;
+            if rest[..open_gt].ends_with('/') {
+                pos = after_open;
+                continue;
+            }
+            let Some((body, close_end_rel)) = find_matching_obj_close(&inner[after_open..]) else {
+                break;
+            };
+            if extract_xml_attr(open_tag, "S=\"").is_some_and(is_clixml_error_or_warning)
+                && let Some(msg) = extract_obj_message(body)
+            {
+                messages.push(msg);
+            }
+            pos = after_open + close_end_rel;
+            continue;
+        }
+
+        if rest.starts_with("<S")
+            && rest
+                .as_bytes()
+                .get(2)
+                .is_some_and(|b| b.is_ascii_whitespace() || *b == b'>' || *b == b'/')
+        {
+            let Some(open_gt) = rest.find('>') else {
+                break;
+            };
+            let open_tag = &rest[..=open_gt];
+            let after_open = lt + open_gt + 1;
+            if rest[..open_gt].ends_with('/') {
+                pos = after_open;
+                continue;
+            }
+            let Some(close_rel) = inner[after_open..].find("</S>") else {
+                break;
+            };
+            let fragment = &inner[after_open..after_open + close_rel];
+            if extract_xml_attr(open_tag, "S=\"").is_some_and(is_clixml_error_or_warning)
+                && let Some(msg) = clean_clixml_fragment(fragment)
+            {
+                messages.push(msg);
+            }
+            pos = after_open + close_rel + "</S>".len();
+            continue;
+        }
+
+        pos = lt + 1;
+    }
+
+    messages.join("\n")
+}
+
+fn find_matching_obj_close(s: &str) -> Option<(&str, usize)> {
+    let mut depth = 1usize;
+    let mut pos = 0usize;
+    let bytes = s.as_bytes();
+    while pos < bytes.len() {
+        let rel = s[pos..].find('<')?;
+        let lt = pos + rel;
+        let rest = &s[lt..];
+        if rest.starts_with("</Obj>") {
+            depth -= 1;
+            if depth == 0 {
+                return Some((&s[..lt], lt + "</Obj>".len()));
+            }
+            pos = lt + "</Obj>".len();
+        } else if rest.starts_with("<Obj")
+            && rest
+                .as_bytes()
+                .get(4)
+                .is_some_and(|b| b.is_ascii_whitespace() || *b == b'>' || *b == b'/')
+        {
+            let gt = rest.find('>')?;
+            if !rest[..gt].ends_with('/') {
+                depth += 1;
+            }
+            pos = lt + gt + 1;
+        } else {
+            pos = lt + 1;
+        }
+    }
+    None
+}
+
+fn extract_xml_attr<'a>(tag: &'a str, attr_prefix: &str) -> Option<&'a str> {
+    let bytes = tag.as_bytes();
+    let mut search_from = 0usize;
+    while let Some(rel) = tag[search_from..].find(attr_prefix) {
+        let start = search_from + rel;
+        let val_start = start + attr_prefix.len();
+        if start > 0 && bytes[start - 1].is_ascii_whitespace() {
+            let val_end = tag[val_start..].find('"')?;
+            return Some(&tag[val_start..val_start + val_end]);
+        }
+        search_from = val_start;
+    }
+    None
+}
+
+fn is_clixml_error_or_warning(stream: &str) -> bool {
+    stream.eq_ignore_ascii_case("error") || stream.eq_ignore_ascii_case("warning")
+}
+
+fn extract_tag_text<'a>(body: &'a str, open_tag: &str, close_tag: &str) -> Option<&'a str> {
+    let start = body.find(open_tag)? + open_tag.len();
+    let end = body[start..].find(close_tag)?;
+    Some(&body[start..start + end])
+}
+
+fn extract_obj_message(body: &str) -> Option<String> {
+    for (open_tag, close_tag) in [("<ToString>", "</ToString>"), ("<S N=\"Message\">", "</S>")] {
+        if let Some(raw) = extract_tag_text(body, open_tag, close_tag)
+            && let Some(msg) = clean_clixml_fragment(raw)
+        {
+            return Some(msg);
+        }
+    }
+    None
+}
+
+fn clean_clixml_fragment(raw: &str) -> Option<String> {
+    let decoded = decode_clixml_text(raw);
+    let clean = strip_ansi_only(&decoded);
+    let trimmed = clean.trim_end_matches(['\r', '\n']);
+    (!trimmed.trim().is_empty()).then(|| trimmed.to_owned())
+}
+
+fn decode_clixml_text(raw: &str) -> String {
+    let mut text = if raw.contains("_x") {
+        raw.replace("_x000D__x000A_", "\n")
+            .replace("_x000A_", "\n")
+            .replace("_x000D_", "")
+            .replace("_x0009_", "\t")
+            .replace("_x001B_", "\x1b")
+    } else {
+        raw.to_owned()
+    };
+    if text.contains('&') {
+        text = text
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&amp;", "&");
+    }
+    text
 }
 
 fn strip_ansi_only(text: &str) -> String {
@@ -203,21 +490,67 @@ pub(crate) fn compact_output(
     }
 
     let lines: Vec<&str> = clean.lines().collect();
-    let extracted = match framework {
-        OutputFramework::Cargo => compact_cargo(&lines, options.exit_code),
-        OutputFramework::Tsc => compact_tsc(&lines, options.exit_code),
-        OutputFramework::Pytest => compact_pytest(&lines, options.exit_code),
-        OutputFramework::VitestJest => compact_vitest_jest(&lines, options.exit_code),
-        OutputFramework::GoTest => compact_go(&lines, options.exit_code),
-        OutputFramework::Node => compact_node(&lines, options.exit_code),
-        OutputFramework::Generic => compact_generic(&lines, options.exit_code),
-    };
+    let extracted = compact_for_framework(framework, &lines, options.exit_code);
 
     let bounded = enforce_max_bytes(extracted.trim(), max_bytes);
     CompactResult {
         text: bounded,
         framework,
         redacted,
+    }
+}
+
+/// Compact already-redacted acceptance-gate command output within `max_bytes`.
+///
+/// Callers MUST redact secrets BEFORE calling this helper (and may run a
+/// defense-in-depth redaction pass afterward in case ANSI or CLIXML markup
+/// split a token).
+/// - When `passed == true`: strips ANSI escapes, `\r` overwrites, and
+///   PowerShell CLIXML progress noise, collapses excess blank lines, and keeps
+///   the UTF-8-safe tail within `max_bytes`.
+/// - When `passed == false`: strips ANSI/\r/CLIXML noise and applies
+///   framework-aware compaction so actionable diagnostics survive within
+///   `max_bytes`.
+pub(crate) fn compact_acceptance_output(
+    command: &str,
+    redacted_output: &str,
+    passed: bool,
+    max_bytes: usize,
+) -> String {
+    if max_bytes == 0 {
+        return String::new();
+    }
+
+    let stripped = strip_ansi_and_progress(redacted_output);
+    let clean = stripped.trim();
+    if clean.is_empty() {
+        return String::new();
+    }
+
+    let lines: Vec<&str> = clean.lines().collect();
+    if passed {
+        let collapsed = collapse_blank_lines(&lines).join("\n");
+        return enforce_tail_bytes(collapsed.trim(), max_bytes);
+    }
+
+    let framework = detect_framework(clean, Some(command));
+    let extracted = compact_for_framework(framework, &lines, Some(1));
+    enforce_max_bytes(extracted.trim(), max_bytes)
+}
+
+fn compact_for_framework(
+    framework: OutputFramework,
+    lines: &[&str],
+    exit_code: Option<i32>,
+) -> String {
+    match framework {
+        OutputFramework::Cargo => compact_cargo(lines, exit_code),
+        OutputFramework::Tsc => compact_tsc(lines, exit_code),
+        OutputFramework::Pytest => compact_pytest(lines, exit_code),
+        OutputFramework::VitestJest => compact_vitest_jest(lines, exit_code),
+        OutputFramework::GoTest => compact_go(lines, exit_code),
+        OutputFramework::Node => compact_node(lines, exit_code),
+        OutputFramework::Generic => compact_generic(lines, exit_code),
     }
 }
 
@@ -658,13 +991,18 @@ fn is_generic_error_line(line: &str) -> bool {
     GENERIC_ERROR_RE.is_match(&cleaned)
 }
 
-fn compact_generic(lines: &[&str], exit_code: Option<i32>) -> String {
-    let mut collapsed: Vec<&str> = Vec::with_capacity(lines.len());
+fn collapse_blank_lines<'a>(lines: &[&'a str]) -> Vec<&'a str> {
+    let mut collapsed: Vec<&'a str> = Vec::with_capacity(lines.len());
     for &line in lines {
         if !line.trim().is_empty() || collapsed.last().is_some_and(|prev| !prev.trim().is_empty()) {
             collapsed.push(line);
         }
     }
+    collapsed
+}
+
+fn compact_generic(lines: &[&str], exit_code: Option<i32>) -> String {
+    let collapsed = collapse_blank_lines(lines);
     if collapsed.len() <= 30 {
         return collapsed.join("\n");
     }
@@ -732,6 +1070,18 @@ pub(crate) fn enforce_max_bytes(text: &str, max_bytes: usize) -> String {
     let head = slice_utf8_head(text, head_budget);
     let tail = slice_utf8_tail(text, tail_budget);
     format!("{head}{divider}{tail}")
+}
+
+fn enforce_tail_bytes(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let prefix = "...[tail]\n";
+    if max_bytes <= prefix.len() {
+        return slice_utf8_tail(text, max_bytes).to_owned();
+    }
+    let tail = slice_utf8_tail(text, max_bytes - prefix.len());
+    format!("{prefix}{tail}")
 }
 
 fn slice_utf8_head(text: &str, max_bytes: usize) -> &str {
@@ -921,5 +1271,126 @@ mod tests {
         );
         assert!(res.text.len() <= 300);
         assert!(res.text.len() < raw.len());
+    }
+
+    #[test]
+    fn strips_powershell_clixml_progress_and_preserves_interleaved_vite_warning() {
+        let raw = concat!(
+            "\x1b[36mvite v6.4.6 \x1b[32mbuilding for production...\x1b[36m\x1b[39m\r\n",
+            "dist/index.html   0.45 kB\r\n",
+            "#< CLIXML\r\n\x1b[33m\n(!) Some chunks are larger than 500 kB after minification...\n",
+            "<Objs Version=\"1.1.0.1\" xmlns=\"http://schemas.microsoft.com/powershell/2004/04\">",
+            "<Obj S=\"progress\" RefId=\"0\"><TN RefId=\"0\">",
+            "<T>System.Management.Automation.PSCustomObject</T><T>System.Object</T></TN>",
+            "<MS><I64 N=\"SourceId\">1</I64><PR N=\"Record\">",
+            "<AV>正在準備模組以便第一次使用。</AV><AI>0</AI><Nil /><PI>-1</PI><PC>-1</PC>",
+            "<T>Completed</T><SR>-1</SR><SD> </SD></PR></MS></Obj></Objs>\r\n",
+        );
+
+        let clean = strip_ansi_and_progress(raw);
+        assert!(!clean.contains('\x1b'), "ANSI leaked: {clean:?}");
+        assert!(
+            !clean.contains("#< CLIXML"),
+            "CLIXML marker leaked: {clean:?}"
+        );
+        assert!(!clean.contains("<Objs"), "CLIXML block leaked: {clean:?}");
+        assert!(
+            !clean.contains("正在準備模組"),
+            "progress payload leaked: {clean:?}"
+        );
+        assert!(
+            clean.contains("vite v6.4.6 building for production..."),
+            "{clean}"
+        );
+        assert!(clean.contains("dist/index.html   0.45 kB"), "{clean}");
+        assert!(
+            clean.contains("(!) Some chunks are larger than 500 kB after minification..."),
+            "{clean}"
+        );
+    }
+
+    #[test]
+    fn preserves_clixml_error_and_warning_text_while_dropping_progress() {
+        let raw = concat!(
+            "#< CLIXML\r\n",
+            "<Objs Version=\"1.1.0.1\" xmlns=\"http://schemas.microsoft.com/powershell/2004/04\">",
+            "<Obj S=\"progress\" RefId=\"0\"><MS><Obj RefId=\"1\"><S>nested</S></Obj></MS></Obj>",
+            "<S S=\"Error\">missing ok.txt_x000D__x000A_</S>",
+            "<Obj S=\"error\" RefId=\"2\"><ToString>Fatal &lt;module&gt; &amp; build error</ToString></Obj>",
+            "<S S=\"warning\">deprecated flag_x000D__x000A_</S>",
+            "<Obj S=\"information\" RefId=\"3\"><ToString>info noise</ToString></Obj>",
+            "</Objs>\r\n",
+        );
+
+        let clean = strip_ansi_and_progress(raw);
+        assert!(!clean.contains("<Objs"), "{clean:?}");
+        assert!(!clean.contains("nested"), "{clean:?}");
+        assert!(!clean.contains("info noise"), "{clean:?}");
+        assert!(clean.contains("missing ok.txt"), "{clean:?}");
+        assert!(clean.contains("Fatal <module> & build error"), "{clean:?}");
+        assert!(clean.contains("deprecated flag"), "{clean:?}");
+    }
+
+    #[test]
+    fn leaves_non_powershell_xml_untouched() {
+        let xml = "<Objs Version=\"1.0\"><Obj S=\"progress\">keep me</Obj></Objs>";
+        assert_eq!(strip_powershell_clixml(xml), xml);
+    }
+
+    #[test]
+    fn compact_acceptance_output_handles_pass_and_fail_within_budget() {
+        let pass_raw = concat!(
+            "\x1b[36mvite v6.4.6 \x1b[32mbuilding for production...\x1b[0m\r\n",
+            "10%\r50%\r100% transformed\r\n\r\n\r\n\r\n",
+            "#< CLIXML\r\n",
+            "\x1b[33m(!) Some chunks are larger than 500 kB\x1b[0m\r\n",
+            "<Objs Version=\"1.1.0.1\" xmlns=\"http://schemas.microsoft.com/powershell/2004/04\">",
+            "<Obj S=\"progress\" RefId=\"0\"><MS><PR N=\"Record\"><AV>loading</AV></PR></MS></Obj>",
+            "</Objs>\r\n",
+        );
+        let pass_out = compact_acceptance_output("npm run build", pass_raw, true, 4096);
+        assert!(pass_out.len() <= 4096);
+        assert!(!pass_out.contains('\x1b'));
+        assert!(!pass_out.contains("10%"));
+        assert!(!pass_out.contains("#< CLIXML"));
+        assert!(!pass_out.contains("<Objs"));
+        assert!(!pass_out.contains("\n\n\n"));
+        assert!(pass_out.contains("100% transformed"), "{pass_out}");
+        assert!(
+            pass_out.contains("(!) Some chunks are larger than 500 kB"),
+            "{pass_out}"
+        );
+
+        let utf8_pass = "中文輸出日誌🙂\n".repeat(120);
+        let utf8_out = compact_acceptance_output("npm run build", &utf8_pass, true, 200);
+        assert!(utf8_out.len() <= 200);
+        assert!(utf8_out.starts_with("...[tail]\n"));
+
+        let mut fail_lines = vec![
+            "#< CLIXML".to_owned(),
+            concat!(
+                "<Objs Version=\"1.1.0.1\" ",
+                "xmlns=\"http://schemas.microsoft.com/powershell/2004/04\">",
+                "<Obj S=\"progress\" RefId=\"0\"><MS><PR N=\"Record\">",
+                "<AV>prep</AV></PR></MS></Obj></Objs>",
+            )
+            .to_owned(),
+        ];
+        for i in 0..80 {
+            fail_lines.push(format!("   Compiling dep_{i} v0.1.0"));
+        }
+        fail_lines.push("\x1b[31merror[E0425]: cannot find value `missing_id`\x1b[0m".to_owned());
+        fail_lines.push("  --> src/lib.rs:42:5".to_owned());
+        for i in 80..180 {
+            fail_lines.push(format!("   Compiling trailing_dep_{i} v0.1.0"));
+        }
+        let fail_raw = fail_lines.join("\n");
+        let fail_out = compact_acceptance_output("cargo check", &fail_raw, false, 1024);
+        assert!(fail_out.len() <= 1024);
+        assert!(!fail_out.contains('\x1b'));
+        assert!(!fail_out.contains("#< CLIXML"));
+        assert!(!fail_out.contains("<Objs"));
+        assert!(fail_out.contains("error[E0425]"), "{fail_out}");
+        assert!(fail_out.contains("src/lib.rs:42:5"), "{fail_out}");
     }
 }

@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gemlatch::exec::AllowlistExecutor;
+use gemlatch::task_bus::{ReportStatus, SubmitTaskRequest};
 use gemlatch::tools::*;
 use tempfile::{TempDir, tempdir};
 use tokio_util::sync::CancellationToken;
@@ -700,4 +701,174 @@ async fn run_checks_uses_opt_in_verification_cache_for_expanded_cargo_check() {
     let third = run_once().await;
     assert!(third.contains("[RUN_CHECKS] 1/1 passed"), "{third}");
     assert!(!third.contains("PASS (cached)"), "{third}");
+}
+
+#[tokio::test]
+async fn acceptance_gate_compacts_ansi_clixml_and_redacts_secrets_before_truncation() {
+    let (ws, tools) = Workspace::new(include_str!("../allowlist.toml"));
+    let tools = tools.with_delegate(true).unwrap();
+    let bus = tools.task_bus().unwrap();
+
+    // 1. Passing acceptance run: strips ANSI, `\r`, and PowerShell CLIXML progress
+    //    while preserving interleaved Vite warnings and redacting secrets first.
+    let pass_secret = format!("{}ACCEPTPASS123456", "AKIA");
+    let pass_fixture = concat!(
+        "\x1b[36mvite v6.4.6 \x1b[32mbuilding for production...\x1b[36m\x1b[39m\r\n",
+        "10%\r80%\r100% built (token=__SECRET__)\r\n\r\n\r\n",
+        "#< CLIXML\r\n\x1b[33m\n(!) Some chunks are larger than 500 kB after minification\n",
+        "<Objs Version=\"1.1.0.1\" xmlns=\"http://schemas.microsoft.com/powershell/2004/04\">",
+        "<Obj S=\"progress\" RefId=\"0\"><TN RefId=\"0\">",
+        "<T>System.Management.Automation.PSCustomObject</T><T>System.Object</T></TN>",
+        "<MS><I64 N=\"SourceId\">1</I64><PR N=\"Record\">",
+        "<AV>正在準備模組以便第一次使用。</AV><AI>0</AI><Nil /><PI>-1</PI><PC>-1</PC>",
+        "<T>Completed</T><SR>-1</SR><SD> </SD></PR></MS></Obj></Objs>\r\n",
+    )
+    .replace("__SECRET__", &pass_secret);
+    fs::write(ws.root.join("pass_fixture.txt"), pass_fixture).unwrap();
+
+    #[cfg(windows)]
+    let pass_cmd = "Get-Content -Raw -Encoding UTF8 pass_fixture.txt";
+    #[cfg(not(windows))]
+    let pass_cmd = "cat pass_fixture.txt";
+
+    let pass_req: SubmitTaskRequest = serde_json::from_value(serde_json::json!({
+        "prompt": "Verify passing acceptance compaction",
+        "acceptance_commands": [pass_cmd],
+    }))
+    .unwrap();
+    let pass_task = bus.submit_task(pass_req).unwrap();
+    let pass_resp = tools
+        .report_task_done(
+            ReportTaskDoneArgs {
+                task_id: pass_task.task_id.clone(),
+                acceptance_attempt: None,
+                status: ReportStatus::Completed,
+                summary: "done".into(),
+                changed_files: vec![],
+                verification: None,
+                blockers: vec![],
+                questions: vec![],
+                risk_points: vec![],
+            },
+            CancellationToken::new(),
+        )
+        .await;
+    let pass_json: serde_json::Value = serde_json::from_str(&pass_resp).unwrap();
+    assert_eq!(pass_json["acceptance_passed"], true, "{pass_resp}");
+    assert!(
+        pass_json["redacted_secrets"].as_u64().unwrap_or(0) >= 1,
+        "{pass_resp}"
+    );
+
+    let pass_snap = bus.get_task(&pass_task.task_id).unwrap();
+    let pass_tail = &pass_snap.task.acceptance_history[0].results[0].output_tail;
+    assert!(pass_tail.len() <= 4096);
+    assert!(!pass_tail.contains('\x1b'), "ANSI leaked: {pass_tail:?}");
+    assert!(
+        !pass_tail.contains("#< CLIXML"),
+        "CLIXML leaked: {pass_tail:?}"
+    );
+    assert!(!pass_tail.contains("<Objs"), "XML leaked: {pass_tail:?}");
+    assert!(
+        !pass_tail.contains("正在準備模組"),
+        "progress noise leaked: {pass_tail:?}"
+    );
+    assert!(
+        !pass_tail.contains(&pass_secret),
+        "secret leaked: {pass_tail:?}"
+    );
+    assert!(
+        pass_tail.contains("[REDACTED:AWS_ACCESS_KEY_ID]"),
+        "{pass_tail}"
+    );
+    assert!(
+        pass_tail.contains("vite v6.4.6 building for production..."),
+        "{pass_tail}"
+    );
+    assert!(
+        pass_tail.contains("(!) Some chunks are larger than 500 kB after minification"),
+        "{pass_tail}"
+    );
+
+    // 2. Failing acceptance run: framework-aware compaction preserves actionable
+    //    diagnostics buried before >5 KiB of progress noise and redacts secrets first.
+    let fail_secret = format!("{}ACCEPTFAIL123456", "AKIA");
+    let mut fail_lines = vec![
+        "#< CLIXML".to_owned(),
+        concat!(
+            "<Objs Version=\"1.1.0.1\" ",
+            "xmlns=\"http://schemas.microsoft.com/powershell/2004/04\">",
+            "<Obj S=\"progress\" RefId=\"0\"><MS><PR N=\"Record\">",
+            "<AV>prep</AV></PR></MS></Obj></Objs>",
+        )
+        .to_owned(),
+    ];
+    for idx in 0..60 {
+        fail_lines.push(format!("   Compiling dep_before_{idx} v0.1.0"));
+    }
+    fail_lines.push(format!(
+        "\x1b[31merror[E0425]: cannot find value `{fail_secret}` in this scope\x1b[0m"
+    ));
+    fail_lines.push("  --> src/lib.rs:12:9".to_owned());
+    for idx in 0..160 {
+        fail_lines.push(format!(
+            "   Compiling dep_after_{idx:03} v0.1.0 (D:/workspace/very/long/path/crate_{idx:03})"
+        ));
+    }
+    fs::write(ws.root.join("fail_fixture.txt"), fail_lines.join("\n")).unwrap();
+
+    #[cfg(windows)]
+    let fail_cmd = "Get-Content -Raw -Encoding UTF8 fail_fixture.txt; exit 1";
+    #[cfg(not(windows))]
+    let fail_cmd = "cat fail_fixture.txt; exit 1";
+
+    let fail_req: SubmitTaskRequest = serde_json::from_value(serde_json::json!({
+        "prompt": "Verify failing acceptance compaction",
+        "acceptance_commands": [fail_cmd],
+        "force": true,
+    }))
+    .unwrap();
+    let fail_task = bus.submit_task(fail_req).unwrap();
+    let fail_resp = tools
+        .report_task_done(
+            ReportTaskDoneArgs {
+                task_id: fail_task.task_id.clone(),
+                acceptance_attempt: None,
+                status: ReportStatus::Completed,
+                summary: "attempted".into(),
+                changed_files: vec![],
+                verification: None,
+                blockers: vec![],
+                questions: vec![],
+                risk_points: vec![],
+            },
+            CancellationToken::new(),
+        )
+        .await;
+    let fail_json: serde_json::Value = serde_json::from_str(&fail_resp).unwrap();
+    assert_eq!(fail_json["recorded"], false, "{fail_resp}");
+    assert!(
+        fail_json["redacted_secrets"].as_u64().unwrap_or(0) >= 1,
+        "{fail_resp}"
+    );
+
+    let fail_snap = bus.get_task(&fail_task.task_id).unwrap();
+    let fail_tail = &fail_snap.task.acceptance_history[0].results[0].output_tail;
+    assert!(fail_tail.len() <= 4096);
+    assert!(!fail_tail.contains('\x1b'), "ANSI leaked: {fail_tail:?}");
+    assert!(
+        !fail_tail.contains("#< CLIXML"),
+        "CLIXML leaked: {fail_tail:?}"
+    );
+    assert!(!fail_tail.contains("<Objs"), "XML leaked: {fail_tail:?}");
+    assert!(
+        !fail_tail.contains(&fail_secret),
+        "secret leaked: {fail_tail:?}"
+    );
+    assert!(
+        fail_tail.contains("[REDACTED:AWS_ACCESS_KEY_ID]"),
+        "{fail_tail}"
+    );
+    assert!(fail_tail.contains("error[E0425]"), "{fail_tail}");
+    assert!(fail_tail.contains("src/lib.rs:12:9"), "{fail_tail}");
 }
