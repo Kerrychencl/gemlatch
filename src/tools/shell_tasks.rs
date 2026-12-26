@@ -273,7 +273,8 @@ impl ShellTaskManager {
             while jobs.len() >= MAX_TRACKED_JOBS {
                 let evict_key = jobs
                     .iter()
-                    .find(|(_, job)| !job.is_running())
+                    .filter(|(_, job)| !job.is_running())
+                    .min_by_key(|(_, job)| job.started_instant)
                     .map(|(k, _)| k.clone());
                 match evict_key {
                     Some(key) => {

@@ -44,12 +44,22 @@
 | 閘道內建提示詞補齊高速工具（P1） | 在委派觸發提示詞、唯讀交叉審查提示詞與多路併發 `task_id` 提醒中，補入 `batch_search`、`code_outline`（`skeleton` 模式）、`run_checks` 與 `shell_task`，讓網頁端 AI 主動使用新版工具並正確攜帶任務編號。 | `src/delegate/watchdog.rs`、`src/delegate/review.rs` |
 | 自動驗收輸出壓縮與 PowerShell 進度標籤過濾（P2） | 過濾 Windows PowerShell 5.1 產生的 `#< CLIXML` 與 `<Objs ...><Obj S="progress">...</Objs>` 進度雜訊（同時保留真實錯誤／警告與穿插文字），並將輸出壓縮器接上委派自動驗收管線，嚴格維持「先執行敏感資料遮罩、再壓縮截斷至 UTF-8 安全上限」。 | `src/output_compactor.rs`、`src/tools/exec_delegate.rs`、`tests/exec_hardening.rs` |
 
+### 第四波：品質審查安全與效能加固（PR #4、PR #5）
+
+| 項目 | 個人版修復與優化內容 | 涉及檔案 |
+|---|---|---|
+| 批次搜尋沙盒溢位防護與權限檢查（PR #4） | 預設沙盒模式停用沙盒外暫存溢位寫檔並提示縮窄查詢條件（僅非沙盒模式寫入遮罩後溢位檔）；Unix 環境嚴格檢查暫存目錄權限與擁有狀態防共用目錄風險。 | `src/tools/batch_search.rs`、`tests/batch_search.rs` |
+| 續接對話延遲回執嚴格核對與範本同步（PR #4） | 延遲頁面回執改為強制核對相符任務編號，杜絕續接舊對話畫面微調誤判送達；同步補齊中英文委派範例的結束碼 `16` 條目。 | `src/delegate/watchdog.rs`、`examples/delegation-rule.md`、`examples/delegation-rule.en.md` |
+| 驗證快取共用指紋、背景計算與源碼過濾（PR #5） | `run_checks` 平行檢查改於背景執行緒計算一次共用工作區指紋（不阻塞非同步事件迴圈、不重複掃描），且被忽略檔案僅雜湊源碼與設定檔，避免大型日誌或備份檔使快取靜默失效。 | `src/verification_cache.rs`、`src/tools/run_checks.rs` |
+| 背景終端任務改按啟動時間淘汰（PR #5） | 滿額淘汰已完成任務時改比對實際啟動時間，避免編號跨位數時字典序錯位淘汰新紀錄。 | `src/tools/shell_tasks.rs` |
+
 ### 共用接口與個人雲端打包設定
 
 - **共用註冊與測試對齊**：`src/lib.rs`、`src/tools/args.rs`、`src/tools/mod.rs`、`src/tools/tests.rs`、`tests/{core_tools,delegate_bus,enhancements,snapshot_v065}.rs`、`tests/http_smoke.py`。
 - **個人版專屬文件與手動編譯**：
   - `FORK_CHANGES.md` `[新增]`：本修改紀錄檔。
-  - `.github/workflows/build-windows.yml` `[新增]`：獨立的手動觸發 Windows 正式版編譯腳本（不改動原版 `release.yml` 或 `quality.yml`，避免日後合併上游衝突）。
+  - `.github/workflows/build-windows.yml` `[新增]`：獨立的手動觸發 Windows 正式版編譯腳本（不改動原版 `release.yml`，避免日後合併上游衝突）。
+  - `.github/workflows/quality.yml`：移除個人環境不使用的 `macos-latest` 雲端測試，僅保留 `windows-latest`、`ubuntu-latest` 與格式／相容性／依賴檢查，避免免費蘋果機台排隊造成誤判紅叉。
 
 ---
 
