@@ -3,7 +3,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::clock::{SecondsFormat, Utc};
 use schemars::JsonSchema;
@@ -20,6 +20,7 @@ use crate::write_fence::WriteFence;
 
 const TASKS_PATH: &str = ".mcp-trash/tasks.json";
 const MAX_TASK_HISTORY: usize = 20;
+const MAX_ARCHIVED_TASKS: usize = 200;
 const MAX_RECENT_TOOLS: usize = 16;
 const MAX_REPORT_SUMMARY_BYTES: usize = 8 * 1024;
 const MAX_PROMPT_BYTES: usize = 64 * 1024;
@@ -728,18 +729,27 @@ impl TaskBus {
             keep_from = index;
         }
         if keep_from > 0 {
+            let mut archive_dir: Option<PathBuf> = None;
             for task in &data.tasks[..keep_from] {
                 if !task.status.is_terminal() {
                     continue;
                 }
                 let path = self.archive_path(&task.task_id)?;
-                fs::create_dir_all(path.parent().expect("archive parent"))?;
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent)?;
+                    if archive_dir.is_none() {
+                        archive_dir = Some(parent.to_path_buf());
+                    }
+                }
                 let mut safe = task.clone();
                 Self::redact_task(&redactor, &mut safe);
                 crate::runtime_state::write_atomic(
                     &path,
                     &crate::budgets::encode_json(&safe, crate::budgets::TASK_STORE_BYTES)?,
                 )?;
+            }
+            if let Some(dir) = archive_dir.as_deref() {
+                prune_archive_dir(dir, MAX_ARCHIVED_TASKS);
             }
             let mut index = 0;
             data.tasks.retain(|task| {
@@ -1771,6 +1781,36 @@ fn read_store(path: &Path) -> Result<Option<TaskStoreData>, TaskBusError> {
     }
 }
 
+fn prune_archive_dir(dir: &Path, max_files: usize) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut archives: Vec<(SystemTime, String, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.ends_with(".json") {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        let modified = meta.modified().unwrap_or(UNIX_EPOCH);
+        archives.push((modified, name, path));
+    }
+    let limit = max_files.max(1);
+    if archives.len() <= limit {
+        return;
+    }
+    archives.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    for (_, _, path) in archives.into_iter().skip(limit) {
+        let _ = fs::remove_file(path);
+    }
+}
+
 fn persist_store(sandbox: &SandboxPath, bytes: &[u8]) -> Result<(), TaskBusError> {
     let path = storage_path(sandbox)?;
     let parent = path.parent().expect("tasks path has a parent");
@@ -2643,5 +2683,29 @@ mod tests {
         assert_eq!(parsed.error_code, None);
         assert_eq!(parsed.duration_ms, None);
         assert_eq!(parsed.approval_tool, None);
+    }
+
+    #[test]
+    fn archive_pruning_caps_archive_files_and_keeps_newest() {
+        let dir = tempfile::tempdir().unwrap();
+        let unrelated = dir.path().join("README.txt");
+        fs::write(&unrelated, "keep me").unwrap();
+
+        let names = ["a1.json", "b2.json", "c3.json", "d4.json", "e5.json"];
+        for (idx, name) in names.iter().enumerate() {
+            let path = dir.path().join(name);
+            let file = fs::File::create(&path).unwrap();
+            let stamp = UNIX_EPOCH + Duration::from_secs(10_000 + (idx as u64) * 60);
+            file.set_modified(stamp).unwrap();
+        }
+
+        prune_archive_dir(dir.path(), 3);
+
+        assert!(unrelated.is_file());
+        assert!(!dir.path().join("a1.json").exists());
+        assert!(!dir.path().join("b2.json").exists());
+        assert!(dir.path().join("c3.json").is_file());
+        assert!(dir.path().join("d4.json").is_file());
+        assert!(dir.path().join("e5.json").is_file());
     }
 }
