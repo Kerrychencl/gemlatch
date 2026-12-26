@@ -304,6 +304,18 @@ fn mention_probe_helpers() -> &'static str {
         .unwrap_or(PROBE_HELPERS)
 }
 
+fn reply_probe_helpers() -> &'static str {
+    if let (Some(start), Some(end)) = (
+        PROBE_HELPERS.find("function readReplyText("),
+        PROBE_HELPERS.find("function modelControlText("),
+    ) && start < end
+    {
+        &PROBE_HELPERS[start..end]
+    } else {
+        PROBE_HELPERS
+    }
+}
+
 pub async fn probe_page(cdp: &CdpClient, selectors: &DomSelectors) -> Result<PageProbe, DomError> {
     Ok(probe_page_inner(cdp, selectors, false).await?.0)
 }
@@ -435,8 +447,7 @@ pub async fn read_last_reply(
 ) -> Result<String, DomError> {
     let sel_json =
         serde_json::to_string(&selectors.assistant_message).unwrap_or_else(|_| "[]".into());
-    let reply_helpers = &PROBE_HELPERS[PROBE_HELPERS.find("function readReplyText(").unwrap()
-        ..PROBE_HELPERS.find("function modelControlText(").unwrap()];
+    let reply_helpers = reply_probe_helpers();
     let script = format!(
         r#"(() => {{
             {reply_helpers}
@@ -2095,5 +2106,14 @@ attachment_preview = [".my-preview"]
             empty_err.to_string(),
             "Gemini Web could not confirm selection of @MY (stage=menu_not_found)"
         );
+    }
+
+    #[test]
+    fn reply_probe_helpers_extracts_bounded_reply_functions() {
+        let helpers = reply_probe_helpers();
+        assert!(helpers.contains("function readReplyText("));
+        assert!(helpers.contains("function collectReplyNodes("));
+        assert!(!helpers.contains("function modelControlText("));
+        assert!(helpers.len() < PROBE_HELPERS.len());
     }
 }
