@@ -89,6 +89,7 @@ EOF
 | `13` | `gate_mismatch` | Check active Gemini Web `-UiMode` / `--ui-mode` or `-WebModel` / `--web-model` |
 | `14` | `review_rejected` | `-CrossReview` / `--cross-review` found `BLOCKER` or `CHANGES_REQUESTED`; rework from `review` |
 | `15` | `rate_limited` | Wait for the model cooldown indicated by `retry_after_sec` |
+| `16` | `send_state_unknown` | Ambiguous send timed out without gateway claim or matching page receipt; **never blindly retry immediately** — check `gemlatch.exe doctor` and `task status`, then reuse the settled tab with `-TabUrl <url> -Mode continue` |
 
 > **Exit Code `10` Stop-and-Notify Rule**: If dispatch returns exit code `10` (`gateway_unreachable` or `delegate_disabled`), **never fall back to executing heavy reading or multi-file edits on the host agent**; stop immediately and ask the user to start the Mode 2 gateway (`start-delegate.bat` or `scripts/start.ps1 -EnableDelegate`).
 >

@@ -89,6 +89,7 @@ EOF
 | `13` | `gate_mismatch` | 检查 Gemini Web 当前 `-UiMode` / `--ui-mode` 或 `-WebModel` / `--web-model` |
 | `14` | `review_rejected` | `-CrossReview` / `--cross-review` 发现 `BLOCKER` 或 `CHANGES_REQUESTED`，按 `review` 意见返工 |
 | `15` | `rate_limited` | 按 `retry_after_sec` 等待模型冷却后再试 |
+| `16` | `send_state_unknown` | 送出状态未明且等满超时仍未收到领单或匹配任务编号的页面回执；**严禁立刻盲目重试**，先查 `gemlatch.exe doctor` 与 `task status`，待分页稳定后用 `-TabUrl <url> -Mode continue` 复用原分页续接 |
 
 > **退出码 `10` 停手防烧额度规则**：当派单返回退出码 `10`（`gateway_unreachable` 或 `delegate_disabled`）时，**严禁主 Agent 退回自己用高额 Token 硬扛大范围读码/改码任务**；必须立即停手并提示用户启动 Mode 2 网关（`start-delegate.bat` 或 `scripts/start.ps1 -EnableDelegate`）。
 >

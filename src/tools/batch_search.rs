@@ -163,8 +163,14 @@ impl AgentTools {
         }
 
         let spill_dir = default_spill_dir();
-        let text =
-            assemble_budgeted_output(&sections, max_bytes, args.spill, &spill_dir, &self.redactor);
+        let text = assemble_budgeted_output(
+            &sections,
+            max_bytes,
+            args.spill,
+            self.sandbox.is_unrestricted(),
+            &spill_dir,
+            &self.redactor,
+        );
         let (final_text, final_hits) = self.redactor.redact_counted(TextKind::Source, &text);
         Ok(ToolText {
             text: final_text,
@@ -2995,7 +3001,15 @@ fn ensure_safe_spill_dir(dir: &Path) -> Option<PathBuf> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+        // Fails if another local user pre-created the directory in shared /tmp.
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).ok()?;
+        let verified = fs::symlink_metadata(dir).ok()?;
+        if verified.file_type().is_symlink()
+            || !verified.is_dir()
+            || (verified.permissions().mode() & 0o077) != 0
+        {
+            return None;
+        }
     }
     fs::canonicalize(dir).ok().map(strip_verbatim_prefix)
 }
@@ -3096,6 +3110,7 @@ fn assemble_budgeted_output(
     redacted_sections: &[String],
     max_bytes: usize,
     spill: bool,
+    allow_spill_write: bool,
     spill_dir: &Path,
     redactor: &Redactor,
 ) -> String {
@@ -3106,7 +3121,7 @@ fn assemble_budgeted_output(
 
     let mut spill_footer = String::new();
     let mut inline_budget = max_bytes;
-    if spill {
+    if spill && allow_spill_write {
         let spill_payload = if full.ends_with('\n') {
             full.clone()
         } else {
@@ -3132,6 +3147,15 @@ fn assemble_budgeted_output(
                 inline_budget = max_bytes - candidate_footer.len();
                 spill_footer = candidate_footer;
             }
+        }
+    } else if spill {
+        let candidate_footer = concat!(
+            "\n... [Output truncated; spill files require unrestricted_fs",
+            " — narrow query path/glob or raise max_bytes]"
+        );
+        if candidate_footer.len() + 64 <= max_bytes {
+            inline_budget = max_bytes - candidate_footer.len();
+            spill_footer = candidate_footer.to_owned();
         }
     }
 
