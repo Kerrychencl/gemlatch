@@ -45,6 +45,14 @@ pub(crate) fn enabled() -> bool {
         })
 }
 
+pub(crate) fn workspace_fingerprint_for_root(root: &Path) -> Option<String> {
+    if !enabled() {
+        return None;
+    }
+    let canonical = fs::canonicalize(root).ok()?;
+    workspace_fingerprint(&canonical)
+}
+
 pub(crate) fn prepare(
     root: &Path,
     cwd_relative: &str,
@@ -52,6 +60,26 @@ pub(crate) fn prepare(
     preset_version: &str,
     preset_definition_fingerprint: &str,
     args: &[String],
+) -> Option<VerificationCacheContext> {
+    prepare_with_workspace_fingerprint(
+        root,
+        cwd_relative,
+        preset,
+        preset_version,
+        preset_definition_fingerprint,
+        args,
+        None,
+    )
+}
+
+pub(crate) fn prepare_with_workspace_fingerprint(
+    root: &Path,
+    cwd_relative: &str,
+    preset: &str,
+    preset_version: &str,
+    preset_definition_fingerprint: &str,
+    args: &[String],
+    precomputed_workspace_fingerprint: Option<&str>,
 ) -> Option<VerificationCacheContext> {
     if !enabled() {
         return None;
@@ -61,7 +89,10 @@ pub(crate) fn prepare(
     if !cwd.starts_with(&root) {
         return None;
     }
-    let workspace_fingerprint = workspace_fingerprint(&root)?;
+    let workspace_fingerprint = match precomputed_workspace_fingerprint {
+        Some(fp) => fp.to_owned(),
+        None => workspace_fingerprint(&root)?,
+    };
     let toolchain_fingerprint = toolchain_fingerprint(&cwd)?;
     let key = sha256_hex(
         serde_json::to_string(&serde_json::json!({
@@ -208,6 +239,7 @@ fn workspace_fingerprint(root: &Path) -> Option<String> {
             "--",
             ".",
             ":(exclude).mcp-trash",
+            ":(exclude).runtime",
             ":(exclude)target",
             ":(exclude)node_modules",
             ":(exclude).venv",
@@ -216,6 +248,8 @@ fn workspace_fingerprint(root: &Path) -> Option<String> {
             ":(exclude).mypy_cache",
             ":(exclude).ruff_cache",
             ":(exclude).pytest_cache",
+            ":(exclude)coverage",
+            ":(exclude).cache",
             ":(exclude)dist",
             ":(exclude)build",
             ":(exclude).next",
@@ -286,7 +320,7 @@ fn workspace_fingerprint(root: &Path) -> Option<String> {
         if relative.contains("..") {
             return None;
         }
-        if is_ignored_build_artifact(relative) {
+        if is_ignored_build_artifact(relative) || !is_ignored_source_or_config(relative) {
             continue;
         }
         untracked_count += 1;
@@ -313,6 +347,7 @@ fn is_ignored_build_artifact(relative: &str) -> bool {
             component,
             ".git"
                 | ".mcp-trash"
+                | ".runtime"
                 | "target"
                 | "node_modules"
                 | ".venv"
@@ -322,11 +357,87 @@ fn is_ignored_build_artifact(relative: &str) -> bool {
                 | ".ruff_cache"
                 | ".pytest_cache"
                 | ".eslintcache"
+                | "coverage"
+                | ".cache"
+                | ".turbo"
+                | ".parcel-cache"
                 | "dist"
                 | "build"
                 | ".next"
+                | "out"
         )
     })
+}
+
+fn is_ignored_source_or_config(relative: &str) -> bool {
+    let path = Path::new(relative);
+    if let Some(name) = path.file_name().and_then(|n| n.to_str())
+        && matches!(
+            name,
+            "Cargo.toml"
+                | "Cargo.lock"
+                | "package.json"
+                | "tsconfig.json"
+                | "pyproject.toml"
+                | "Makefile"
+                | "CMakeLists.txt"
+                | "go.mod"
+                | "go.sum"
+                | "Dockerfile"
+        )
+    {
+        return true;
+    }
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "rs"
+            | "ts"
+            | "tsx"
+            | "js"
+            | "jsx"
+            | "mjs"
+            | "cjs"
+            | "py"
+            | "pyi"
+            | "go"
+            | "c"
+            | "h"
+            | "cc"
+            | "cpp"
+            | "cxx"
+            | "hpp"
+            | "hh"
+            | "java"
+            | "kt"
+            | "kts"
+            | "cs"
+            | "rb"
+            | "php"
+            | "swift"
+            | "vue"
+            | "svelte"
+            | "html"
+            | "htm"
+            | "css"
+            | "scss"
+            | "sass"
+            | "less"
+            | "sql"
+            | "json"
+            | "toml"
+            | "yaml"
+            | "yml"
+            | "proto"
+            | "graphql"
+            | "gql"
+            | "sh"
+            | "ps1"
+            | "bat"
+            | "cmd"
+    )
 }
 
 fn read_bounded(path: &Path, limit: u64) -> Option<Vec<u8>> {
@@ -643,5 +754,43 @@ mod tests {
         fs::write(root.join("src/generated.rs"), "compile_error!(\"bad\");\n").unwrap();
         let after_change = workspace_fingerprint(&root).unwrap();
         assert_ne!(before, after_change);
+    }
+
+    #[test]
+    fn ignored_large_non_source_files_do_not_disable_fingerprint() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join("logs")).unwrap();
+        fs::write(root.join(".gitignore"), "/src/generated.rs\n/logs/\n*.bin\n").unwrap();
+        fs::write(root.join("src/generated.rs"), "pub fn ok() {}\n").unwrap();
+        git_bytes(&root, &["init", "-q"]).unwrap();
+        git_bytes(&root, &["add", ".gitignore"]).unwrap();
+        git_bytes(
+            &root,
+            &[
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "user.name=Test",
+                "commit",
+                "-qm",
+                "base",
+            ],
+        )
+        .unwrap();
+
+        let before = workspace_fingerprint(&root).unwrap();
+        // Oversized (> 8 MiB) ignored log/binary must not disable caching or alter fingerprint.
+        let oversized = vec![b'x'; (MAX_UNTRACKED_FILE_BYTES as usize) + 1024];
+        fs::write(root.join("logs/debug.log"), &oversized).unwrap();
+        fs::write(root.join("dump.bin"), &oversized).unwrap();
+        let with_big_ignored = workspace_fingerprint(&root).unwrap();
+        assert_eq!(before, with_big_ignored);
+
+        // Editing an ignored source file must still invalidate the fingerprint.
+        fs::write(root.join("src/generated.rs"), "pub fn changed() {}\n").unwrap();
+        let after_src = workspace_fingerprint(&root).unwrap();
+        assert_ne!(before, after_src);
     }
 }

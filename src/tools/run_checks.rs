@@ -205,6 +205,18 @@ impl AgentTools {
         let redactor = self.redactor.clone();
         let root = self.sandbox.root().to_path_buf();
         let fail_fast = args.fail_fast;
+        let shared_workspace_fp: Option<Arc<str>> = if crate::verification_cache::enabled() {
+            let root_for_fp = root.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::verification_cache::workspace_fingerprint_for_root(&root_for_fp)
+            })
+            .await
+            .ok()
+            .flatten()
+            .map(Arc::from)
+        } else {
+            None
+        };
 
         let mut join_set = JoinSet::new();
         for check in normalized {
@@ -213,6 +225,7 @@ impl AgentTools {
             let redactor = Arc::clone(&redactor);
             let token = run_cancel.clone();
             let root = root.clone();
+            let shared_fp = shared_workspace_fp.clone();
 
             join_set.spawn(async move {
                 let _permit = tokio::select! {
@@ -231,24 +244,37 @@ impl AgentTools {
                     return CheckOutcome::cancelled(check);
                 }
 
-                let cache_context = check.cwd_relative.as_deref().and_then(|cwd_rel| {
-                    executor
-                        .readonly_preset_identity(&check.command, &check.args)
-                        .and_then(|identity| {
-                            crate::verification_cache::prepare(
-                                &root,
-                                cwd_rel,
-                                &check.command,
+                let cache_lookup = if let (Some(cwd_rel), Some(fp), Some(identity)) = (
+                    check.cwd_relative.clone(),
+                    shared_fp,
+                    executor.readonly_preset_identity(&check.command, &check.args),
+                ) {
+                    let root_bg = root.clone();
+                    let cmd_bg = check.command.clone();
+                    let args_bg = check.args.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let context =
+                            crate::verification_cache::prepare_with_workspace_fingerprint(
+                                &root_bg,
+                                &cwd_rel,
+                                &cmd_bg,
                                 identity.preset_version,
                                 &identity.definition_fingerprint,
-                                &check.args,
-                            )
-                        })
-                });
-                if let Some(receipt) = cache_context
-                    .as_ref()
-                    .and_then(crate::verification_cache::VerificationCacheContext::lookup)
-                {
+                                &args_bg,
+                                Some(&fp),
+                            );
+                        let hit = context
+                            .as_ref()
+                            .and_then(crate::verification_cache::VerificationCacheContext::lookup);
+                        (context, hit)
+                    })
+                    .await
+                    .ok()
+                } else {
+                    None
+                };
+                let (cache_context, cache_hit) = cache_lookup.unwrap_or_default();
+                if let Some(receipt) = cache_hit {
                     return CheckOutcome {
                         index: check.index,
                         label: check.label,
@@ -284,10 +310,13 @@ impl AgentTools {
                             ExecStatus::Cancelled => CheckOutcomeStatus::Cancelled,
                         };
                         if status == CheckOutcomeStatus::Pass {
-                            if let Some(context) = &cache_context {
-                                let receipt =
-                                    context.miss_receipt(true, exec_res.elapsed_ms as u64);
-                                context.store(&receipt);
+                            if let Some(context) = cache_context {
+                                let elapsed = exec_res.elapsed_ms as u64;
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    let receipt = context.miss_receipt(true, elapsed);
+                                    context.store(&receipt);
+                                })
+                                .await;
                             }
                         } else if fail_fast && status != CheckOutcomeStatus::Cancelled {
                             token.cancel();
