@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -112,6 +112,10 @@ pub(crate) struct ShellJobEntry {
     state: Mutex<ShellJobState>,
 }
 
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Await background job completion without holding `watch::Ref` across `.await`.
 pub(crate) async fn wait_until_done(rx: &mut watch::Receiver<bool>) -> bool {
     loop {
@@ -130,28 +134,25 @@ impl ShellJobEntry {
     }
 
     pub(crate) fn is_running(&self) -> bool {
-        matches!(
-            *self.state.lock().expect("shell job state poisoned"),
-            ShellJobState::Running
-        )
+        matches!(*lock_unpoisoned(&self.state), ShellJobState::Running)
     }
 
     pub(crate) fn status(&self) -> ShellJobStatus {
-        match &*self.state.lock().expect("shell job state poisoned") {
+        match &*lock_unpoisoned(&self.state) {
             ShellJobState::Running => ShellJobStatus::Running,
             ShellJobState::Finished(fin) => fin.status,
         }
     }
 
     pub(crate) fn finished_snapshot(&self) -> Option<FinishedShellJob> {
-        match &*self.state.lock().expect("shell job state poisoned") {
+        match &*lock_unpoisoned(&self.state) {
             ShellJobState::Running => None,
             ShellJobState::Finished(fin) => Some(fin.clone()),
         }
     }
 
     pub(crate) fn mark_ledger_recorded(&self) -> bool {
-        let mut guard = self.state.lock().expect("shell job state poisoned");
+        let mut guard = lock_unpoisoned(&self.state);
         if let ShellJobState::Finished(fin) = &mut *guard
             && !fin.ledger_recorded
         {
@@ -162,7 +163,7 @@ impl ShellJobEntry {
     }
 
     pub(crate) fn elapsed_ms(&self) -> u64 {
-        match &*self.state.lock().expect("shell job state poisoned") {
+        match &*lock_unpoisoned(&self.state) {
             ShellJobState::Running => {
                 u64::try_from(self.started_instant.elapsed().as_millis()).unwrap_or(u64::MAX)
             }
@@ -263,7 +264,7 @@ impl ShellTaskManager {
         });
 
         {
-            let mut jobs = self.jobs.lock().expect("shell task registry poisoned");
+            let mut jobs = lock_unpoisoned(&self.jobs);
             let running = jobs.values().filter(|job| job.is_running()).count();
             if running >= MAX_RUNNING_JOBS {
                 return Err(format!(
@@ -340,7 +341,7 @@ impl ShellTaskManager {
             };
 
             {
-                let mut state = worker_entry.state.lock().expect("shell job state poisoned");
+                let mut state = lock_unpoisoned(&worker_entry.state);
                 *state = ShellJobState::Finished(finished);
             }
             let _ = done_tx.send(true);
@@ -350,7 +351,7 @@ impl ShellTaskManager {
     }
 
     pub(crate) fn take_if_finished(&self, job_id: &str) -> Option<FinishedShellJob> {
-        let mut jobs = self.jobs.lock().expect("shell task registry poisoned");
+        let mut jobs = lock_unpoisoned(&self.jobs);
         let is_done = jobs.get(job_id).is_some_and(|job| !job.is_running());
         if !is_done {
             return None;
@@ -361,7 +362,7 @@ impl ShellTaskManager {
 
     pub(crate) async fn cancel_and_remove(&self, job_id: &str) {
         let entry = {
-            let mut jobs = self.jobs.lock().expect("shell task registry poisoned");
+            let mut jobs = lock_unpoisoned(&self.jobs);
             jobs.remove(job_id)
         };
         if let Some(entry) = entry {
@@ -376,20 +377,11 @@ impl ShellTaskManager {
     }
 
     pub(crate) fn get(&self, job_id: &str) -> Option<Arc<ShellJobEntry>> {
-        self.jobs
-            .lock()
-            .expect("shell task registry poisoned")
-            .get(job_id)
-            .cloned()
+        lock_unpoisoned(&self.jobs).get(job_id).cloned()
     }
 
     pub(crate) fn list(&self) -> Vec<Arc<ShellJobEntry>> {
-        self.jobs
-            .lock()
-            .expect("shell task registry poisoned")
-            .values()
-            .cloned()
-            .collect()
+        lock_unpoisoned(&self.jobs).values().cloned().collect()
     }
 }
 
@@ -659,5 +651,66 @@ impl AgentTools {
             .map_err(poisoned)?
             .record_command(record)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poisoned_shell_task_locks_recover_without_panicking() {
+        let (_done_tx, done_rx) = watch::channel(true);
+        let entry = Arc::new(ShellJobEntry {
+            job_id: "sh_0001".to_owned(),
+            command_redacted: "echo ok".to_owned(),
+            command_kind: TextKind::Output,
+            subpath_redacted: ".".to_owned(),
+            shell: "sh",
+            started_at: "2026-01-01T00:00:00Z".to_owned(),
+            started_instant: Instant::now(),
+            cancel: CancellationToken::new(),
+            done_rx,
+            state: Mutex::new(ShellJobState::Finished(FinishedShellJob {
+                status: ShellJobStatus::Completed,
+                output: None,
+                error: None,
+                redacted_secrets: 0,
+                finished_at: "2026-01-01T00:00:01Z".to_owned(),
+                duration_ms: 42,
+                ledger_recorded: false,
+            })),
+        });
+
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = entry.state.lock().unwrap();
+            panic!("poison shell job state");
+        }));
+        assert!(entry.state.is_poisoned());
+
+        let manager = ShellTaskManager::new();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut jobs = manager.jobs.lock().unwrap();
+            jobs.insert(entry.job_id.clone(), Arc::clone(&entry));
+            panic!("poison shell task registry");
+        }));
+        assert!(manager.jobs.is_poisoned());
+
+        assert_eq!(manager.list().len(), 1);
+        let fetched = manager
+            .get("sh_0001")
+            .expect("entry should remain accessible");
+        assert!(!fetched.is_running());
+        assert_eq!(fetched.status(), ShellJobStatus::Completed);
+        assert_eq!(fetched.elapsed_ms(), 42);
+        assert!(fetched.mark_ledger_recorded());
+        assert!(!fetched.mark_ledger_recorded());
+
+        let taken = manager
+            .take_if_finished("sh_0001")
+            .expect("finished job should be taken after poison recovery");
+        assert_eq!(taken.status, ShellJobStatus::Completed);
+        assert!(taken.ledger_recorded);
+        assert!(manager.list().is_empty());
     }
 }
