@@ -2834,7 +2834,11 @@ mod tests {
         assert_eq!(bus.active_task_ids(), vec![first.task_id.clone()]);
         assert_eq!(bus.get_task(&first.task_id).unwrap().task.prompt, "first");
         bus.set_redactor(Arc::new(Redactor::default()));
-        assert!(bus.claim_pending_task(Some(&first.task_id)).unwrap().is_some());
+        assert!(
+            bus.claim_pending_task(Some(&first.task_id))
+                .unwrap()
+                .is_some()
+        );
         let done = bus
             .report_task_done(
                 &first.task_id,
@@ -2940,6 +2944,13 @@ mod tests {
         let reloaded = TaskBus::load(temp.path()).unwrap();
         let first_reloaded = reloaded.get_task(&first.task_id).unwrap().task;
         assert!(!first_reloaded.constraints[0].contains(marker));
-        assert!(!first_reloaded.report.as_ref().unwrap().summary.contains(marker));
+        assert!(
+            !first_reloaded
+                .report
+                .as_ref()
+                .unwrap()
+                .summary
+                .contains(marker)
+        );
     }
 }

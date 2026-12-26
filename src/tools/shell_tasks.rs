@@ -697,7 +697,9 @@ mod tests {
         assert!(manager.jobs.is_poisoned());
 
         assert_eq!(manager.list().len(), 1);
-        let fetched = manager.get("sh_0001").expect("entry should remain accessible");
+        let fetched = manager
+            .get("sh_0001")
+            .expect("entry should remain accessible");
         assert!(!fetched.is_running());
         assert_eq!(fetched.status(), ShellJobStatus::Completed);
         assert_eq!(fetched.elapsed_ms(), 42);

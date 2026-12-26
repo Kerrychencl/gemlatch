@@ -23,8 +23,11 @@ use tokio_util::sync::CancellationToken;
 
 use super::server::{LocalAppState, WorkspaceManager, task_bus_status};
 
+#[path = "managed/routes_batches_state.rs"]
 mod routes_batches_state;
+#[path = "managed/routes_batches_submit.rs"]
 mod routes_batches_submit;
+#[path = "managed/routes_leases.rs"]
 mod routes_leases;
 
 type HttpError = (StatusCode, Json<Value>);
