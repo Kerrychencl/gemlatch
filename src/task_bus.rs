@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::clock::{SecondsFormat, Utc};
@@ -450,9 +450,38 @@ fn active_tasks_require_explicit_id(data: &TaskStoreData) -> bool {
     false
 }
 
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn get_mut_unpoisoned<T>(mutex: &mut Mutex<T>) -> &mut T {
+    mutex.get_mut().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn read_unpoisoned<T>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+    lock.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn write_unpoisoned<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    lock.write().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Clone, Debug)]
+struct CachedTaskMeta {
+    seq: u64,
+    redactor_version: u64,
+    encoded_json: Arc<[u8]>,
+}
+
+struct VersionedRedactor {
+    redactor: Arc<Redactor>,
+    version: u64,
+}
+
 struct BusState {
     data: TaskStoreData,
     heartbeats: BTreeMap<String, McpHeartbeat>,
+    persist_cache: BTreeMap<String, CachedTaskMeta>,
     total_in_flight: usize,
     seq: u64,
 }
@@ -462,7 +491,7 @@ pub struct TaskBus {
     state: Mutex<BusState>,
     writer: Mutex<()>,
     notify_tx: watch::Sender<u64>,
-    redactor: RwLock<Arc<Redactor>>,
+    redactor: RwLock<VersionedRedactor>,
     global_storage: Option<PathBuf>,
 }
 
@@ -484,11 +513,15 @@ impl TaskBus {
             state: Mutex::new(BusState {
                 data,
                 heartbeats: BTreeMap::new(),
+                persist_cache: BTreeMap::new(),
                 total_in_flight: 0,
                 seq: initial_seq,
             }),
             notify_tx,
-            redactor: RwLock::new(Arc::new(Redactor::default())),
+            redactor: RwLock::new(VersionedRedactor {
+                redactor: Arc::new(Redactor::default()),
+                version: 1,
+            }),
             global_storage: None,
         })
     }
@@ -496,8 +529,9 @@ impl TaskBus {
     /// Opens the gateway store, using pre-upgrade workspace history on first use.
     pub fn with_global_storage(mut self, path: PathBuf) -> Result<Self, TaskBusError> {
         if let Some(data) = read_store(&path)? {
-            let guard = self.state.get_mut().expect("task bus mutex poisoned");
+            let guard = get_mut_unpoisoned(&mut self.state);
             guard.data = data;
+            guard.persist_cache.clear();
             guard.seq = guard.data.tasks.iter().map(|t| t.seq).max().unwrap_or(0);
             self.notify_tx.send_replace(guard.seq);
         }
@@ -516,18 +550,22 @@ impl TaskBus {
     }
 
     pub fn set_redactor(&self, redactor: Arc<Redactor>) {
-        *self.redactor.write().expect("task redaction lock poisoned") = redactor;
+        let mut guard = write_unpoisoned(&self.redactor);
+        guard.redactor = redactor;
+        guard.version = guard.version.saturating_add(1);
     }
 
     fn redactor(&self) -> Arc<Redactor> {
-        self.redactor
-            .read()
-            .expect("task redaction lock poisoned")
-            .clone()
+        Arc::clone(&read_unpoisoned(&self.redactor).redactor)
+    }
+
+    fn redactor_with_version(&self) -> (Arc<Redactor>, u64) {
+        let guard = read_unpoisoned(&self.redactor);
+        (Arc::clone(&guard.redactor), guard.version)
     }
 
     pub fn write_fence_for_task(&self, task_id: &str) -> Result<WriteFence, TaskBusError> {
-        let guard = self.state.lock().expect("task bus mutex poisoned");
+        let guard = lock_unpoisoned(&self.state);
         let task = guard
             .data
             .tasks
@@ -539,7 +577,7 @@ impl TaskBus {
     }
 
     pub fn active_write_fence(&self) -> Result<WriteFence, TaskBusError> {
-        let guard = self.state.lock().expect("task bus mutex poisoned");
+        let guard = lock_unpoisoned(&self.state);
         if active_tasks_require_explicit_id(&guard.data) {
             return Err(TaskBusError::InvalidInput(
                 "task_id is required while concurrent tasks are active".into(),
@@ -562,7 +600,7 @@ impl TaskBus {
         task_id: Option<&str>,
         isolation_branch: Option<&str>,
     ) -> Result<(), &'static str> {
-        let guard = self.state.lock().expect("task bus mutex poisoned");
+        let guard = lock_unpoisoned(&self.state);
         if let Some(id) = task_id {
             let active = guard
                 .data
@@ -631,7 +669,7 @@ impl TaskBus {
     }
 
     pub fn check_web_lead_main_mutation(&self) -> Result<(), Vec<String>> {
-        let guard = self.state.lock().expect("task bus mutex poisoned");
+        let guard = lock_unpoisoned(&self.state);
         let conflicting: Vec<String> = guard
             .data
             .tasks
@@ -694,15 +732,17 @@ impl TaskBus {
         seq: u64,
         update: impl FnOnce(&mut BTreeMap<String, McpHeartbeat>),
     ) -> Result<(), TaskBusError> {
-        self.persist(&mut data)?;
-        let mut state = self.state.lock().expect("task bus mutex poisoned");
+        let persist_cache = self.persist(&mut data)?;
+        let mut state = lock_unpoisoned(&self.state);
         let BusState {
             data: state_data,
             heartbeats,
+            persist_cache: state_cache,
             seq: state_seq,
             ..
         } = &mut *state;
         *state_data = data;
+        *state_cache = persist_cache;
         *state_seq = seq;
         heartbeats.retain(|id, _| state_data.tasks.iter().any(|t| t.task_id == *id));
         update(heartbeats);
@@ -710,14 +750,40 @@ impl TaskBus {
         Ok(())
     }
 
-    fn persist(&self, data: &mut TaskStoreData) -> Result<(), TaskBusError> {
-        let redactor = self.redactor();
+    fn encode_redacted_task(
+        task: &TaskRecord,
+        redactor: &Redactor,
+        redactor_version: u64,
+        cache: &BTreeMap<String, CachedTaskMeta>,
+    ) -> Result<Arc<[u8]>, TaskBusError> {
+        if task.status.is_terminal()
+            && let Some(cached) = cache.get(&task.task_id)
+            && cached.seq == task.seq
+            && cached.redactor_version == redactor_version
+        {
+            return Ok(Arc::clone(&cached.encoded_json));
+        }
+        let mut safe = task.clone();
+        Self::redact_task(redactor, &mut safe);
+        let bytes = crate::budgets::encode_json(&safe, crate::budgets::TASK_STORE_BYTES)?;
+        Ok(Arc::from(bytes))
+    }
+
+    fn persist(
+        &self,
+        data: &mut TaskStoreData,
+    ) -> Result<BTreeMap<String, CachedTaskMeta>, TaskBusError> {
+        let (redactor, redactor_version) = self.redactor_with_version();
+        let cache = lock_unpoisoned(&self.state).persist_cache.clone();
         // Write immutable history first. The original store remains authoritative until
         // its atomic replacement, so an interrupted migration can simply retry.
+        let mut encoded: Vec<Option<Arc<[u8]>>> = vec![None; data.tasks.len()];
         let mut keep_from = data.tasks.len();
         let mut hot_bytes = 0usize;
         for (index, task) in data.tasks.iter().enumerate().rev() {
-            let size = serde_json::to_vec(task)?.len();
+            let bytes = Self::encode_redacted_task(task, &redactor, redactor_version, &cache)?;
+            let size = bytes.len();
+            encoded[index] = Some(bytes);
             if index + 1 < data.tasks.len()
                 && task.status.is_terminal()
                 && (hot_bytes.saturating_add(size) > 4 * 1024 * 1024
@@ -730,7 +796,7 @@ impl TaskBus {
         }
         if keep_from > 0 {
             let mut archive_dir: Option<PathBuf> = None;
-            for task in &data.tasks[..keep_from] {
+            for (index, task) in data.tasks[..keep_from].iter().enumerate() {
                 if !task.status.is_terminal() {
                     continue;
                 }
@@ -741,34 +807,69 @@ impl TaskBus {
                         archive_dir = Some(parent.to_path_buf());
                     }
                 }
-                let mut safe = task.clone();
-                Self::redact_task(&redactor, &mut safe);
-                crate::runtime_state::write_atomic(
-                    &path,
-                    &crate::budgets::encode_json(&safe, crate::budgets::TASK_STORE_BYTES)?,
-                )?;
+                let archive_bytes = match encoded[index].as_ref() {
+                    Some(bytes) => Arc::clone(bytes),
+                    None => Self::encode_redacted_task(task, &redactor, redactor_version, &cache)?,
+                };
+                crate::runtime_state::write_atomic(&path, &archive_bytes)?;
             }
             if let Some(dir) = archive_dir.as_deref() {
                 prune_archive_dir(dir, MAX_ARCHIVED_TASKS);
             }
-            let mut index = 0;
-            data.tasks.retain(|task| {
-                let keep = index >= keep_from || !task.status.is_terminal();
-                index += 1;
-                keep
-            });
         }
-        let mut safe = data.clone();
-        for task in &mut safe.tasks {
-            Self::redact_task(&redactor, task);
+        let mut retained_tasks = Vec::with_capacity(data.tasks.len());
+        let mut encoded_kept = Vec::with_capacity(data.tasks.len());
+        for (index, (task, cached_bytes)) in data.tasks.drain(..).zip(encoded).enumerate() {
+            if index < keep_from && task.status.is_terminal() {
+                continue;
+            }
+            let bytes = match cached_bytes {
+                Some(bytes) => bytes,
+                None => Self::encode_redacted_task(&task, &redactor, redactor_version, &cache)?,
+            };
+            retained_tasks.push(task);
+            encoded_kept.push(bytes);
         }
-        let bytes = crate::budgets::encode_json(&safe, crate::budgets::TASK_STORE_BYTES)?;
+        data.tasks = retained_tasks;
+
+        let mut total_bytes = "{\"tasks\":[]}".len();
+        for (i, item) in encoded_kept.iter().enumerate() {
+            if i > 0 {
+                total_bytes = total_bytes.saturating_add(1);
+            }
+            total_bytes = total_bytes.saturating_add(item.len());
+        }
+        crate::budgets::check_bytes(total_bytes, crate::budgets::TASK_STORE_BYTES, "JSON output")?;
+        let mut bytes = Vec::with_capacity(total_bytes);
+        bytes.extend_from_slice(b"{\"tasks\":[");
+        for (i, item) in encoded_kept.iter().enumerate() {
+            if i > 0 {
+                bytes.push(b',');
+            }
+            bytes.extend_from_slice(item);
+        }
+        bytes.extend_from_slice(b"]}");
+
         if let Some(path) = &self.global_storage {
             crate::runtime_state::write_atomic(path, &bytes)?;
-            Ok(())
         } else {
-            persist_store(&self.sandbox, &bytes)
+            persist_store(&self.sandbox, &bytes)?;
         }
+
+        let mut next_cache = BTreeMap::new();
+        for (task, encoded_json) in data.tasks.iter().zip(encoded_kept) {
+            if task.status.is_terminal() {
+                next_cache.insert(
+                    task.task_id.clone(),
+                    CachedTaskMeta {
+                        seq: task.seq,
+                        redactor_version,
+                        encoded_json,
+                    },
+                );
+            }
+        }
+        Ok(next_cache)
     }
 
     pub fn submit_task(&self, req: SubmitTaskRequest) -> Result<TaskRecord, TaskBusError> {
@@ -871,8 +972,8 @@ impl TaskBus {
                 TaskBusError::InvalidInput(format!("invalid acceptance_cwd '{cwd}': {err}"))
             })?;
         }
-        let _writer = self.writer.lock().expect("task writer mutex poisoned");
-        let guard = self.state.lock().expect("task bus mutex poisoned");
+        let _writer = lock_unpoisoned(&self.writer);
+        let guard = lock_unpoisoned(&self.state);
         let mut next_data = guard.data.clone();
         let timestamp = now();
         let mut next_seq = guard.seq;
@@ -994,7 +1095,7 @@ impl TaskBus {
     ) -> Result<Option<T>, TaskBusError> {
         let mut record =
             {
-                let guard = self.state.lock().expect("task bus mutex poisoned");
+                let guard = lock_unpoisoned(&self.state);
                 if task_id.is_none() && active_tasks_require_explicit_id(&guard.data) {
                     return Err(TaskBusError::InvalidInput(
                         "task_id is required while concurrent tasks are active".into(),
@@ -1025,8 +1126,8 @@ impl TaskBus {
             record.seq = version.saturating_add(1);
         }
         let prepared = prepare(&record)?;
-        let _writer = self.writer.lock().expect("task writer mutex poisoned");
-        let guard = self.state.lock().expect("task bus mutex poisoned");
+        let _writer = lock_unpoisoned(&self.writer);
+        let guard = lock_unpoisoned(&self.state);
         let Some(index) = guard.data.tasks.iter().rposition(|task| {
             task.task_id == record.task_id && task.seq == version && !task.status.is_terminal()
         }) else {
@@ -1050,8 +1151,8 @@ impl TaskBus {
         id: &str,
         attempt: u32,
     ) -> Result<AcceptanceGuard<'_>, TaskBusError> {
-        let _writer = self.writer.lock().expect("task writer mutex poisoned");
-        let guard = self.state.lock().expect("task bus mutex poisoned");
+        let _writer = lock_unpoisoned(&self.writer);
+        let guard = lock_unpoisoned(&self.state);
         let mut data = guard.data.clone();
         let task = data
             .tasks
@@ -1100,8 +1201,8 @@ impl TaskBus {
             acceptance_passed,
             symbol_summary,
         } = submission;
-        let _writer = self.writer.lock().expect("task writer mutex poisoned");
-        let guard = self.state.lock().expect("task bus mutex poisoned");
+        let _writer = lock_unpoisoned(&self.writer);
+        let guard = lock_unpoisoned(&self.state);
         let mut next_data = guard.data.clone();
         let index = next_data
             .tasks
@@ -1160,8 +1261,8 @@ impl TaskBus {
             risk_points,
             symbol_summary,
         } = input;
-        let _writer = self.writer.lock().expect("task writer mutex poisoned");
-        let guard = self.state.lock().expect("task bus mutex poisoned");
+        let _writer = lock_unpoisoned(&self.writer);
+        let guard = lock_unpoisoned(&self.state);
         let mut next_data = guard.data.clone();
         let index = next_data
             .tasks
@@ -1227,8 +1328,8 @@ impl TaskBus {
             risk_points,
             symbol_summary,
         } = input;
-        let _writer = self.writer.lock().expect("task writer mutex poisoned");
-        let guard = self.state.lock().expect("task bus mutex poisoned");
+        let _writer = lock_unpoisoned(&self.writer);
+        let guard = lock_unpoisoned(&self.state);
         let mut next_data = guard.data.clone();
         let index = next_data
             .tasks
@@ -1306,8 +1407,8 @@ impl TaskBus {
         &self,
         task_id: &str,
     ) -> Result<(TaskRecord, bool), TaskBusError> {
-        let _writer = self.writer.lock().expect("task writer mutex poisoned");
-        let guard = self.state.lock().expect("task bus mutex poisoned");
+        let _writer = lock_unpoisoned(&self.writer);
+        let guard = lock_unpoisoned(&self.state);
         let mut next_data = guard.data.clone();
         let Some(index) = next_data
             .tasks
@@ -1354,8 +1455,8 @@ impl TaskBus {
                 req.status
             )));
         }
-        let _writer = self.writer.lock().expect("task writer mutex poisoned");
-        let guard = self.state.lock().expect("task bus mutex poisoned");
+        let _writer = lock_unpoisoned(&self.writer);
+        let guard = lock_unpoisoned(&self.state);
         let mut next_data = guard.data.clone();
         let Some(index) = next_data
             .tasks
@@ -1442,8 +1543,8 @@ impl TaskBus {
         duration_ms: Option<u64>,
         approval_tool: Option<String>,
     ) -> Result<Option<TaskRecord>, TaskBusError> {
-        let _writer = self.writer.lock().expect("task writer mutex poisoned");
-        let guard = self.state.lock().expect("task bus mutex poisoned");
+        let _writer = lock_unpoisoned(&self.writer);
+        let guard = lock_unpoisoned(&self.state);
         let mut next_data = guard.data.clone();
         let Some(index) = next_data
             .tasks
@@ -1482,7 +1583,7 @@ impl TaskBus {
     }
 
     pub fn get_task(&self, task_id: &str) -> Result<TaskSnapshot, TaskBusError> {
-        let guard = self.state.lock().expect("task bus mutex poisoned");
+        let guard = lock_unpoisoned(&self.state);
         let seq = guard.seq;
         if let Some(task) = guard.data.tasks.iter().rev().find(|t| t.task_id == task_id) {
             return Ok(TaskSnapshot {
@@ -1500,7 +1601,7 @@ impl TaskBus {
     }
 
     pub fn latest_task(&self) -> Option<TaskSnapshot> {
-        let guard = self.state.lock().expect("task bus mutex poisoned");
+        let guard = lock_unpoisoned(&self.state);
         let task = guard.data.tasks.last().cloned()?;
         let mcp_heartbeat = guard
             .heartbeats
@@ -1579,8 +1680,8 @@ impl TaskBus {
     }
 
     pub(crate) fn start_tool(&self, tool_name: &str, requested: Option<&str>) -> Option<String> {
-        let _writer = self.writer.lock().expect("task writer mutex poisoned");
-        let mut guard = self.state.lock().expect("task bus mutex poisoned");
+        let _writer = lock_unpoisoned(&self.writer);
+        let mut guard = lock_unpoisoned(&self.state);
         guard.total_in_flight += 1;
         let index = match requested {
             Some(id) => {
@@ -1650,7 +1751,7 @@ impl TaskBus {
         request_bytes: u64,
         response_bytes: u64,
     ) {
-        let mut guard = self.state.lock().expect("task bus mutex poisoned");
+        let mut guard = lock_unpoisoned(&self.state);
         guard.total_in_flight = guard.total_in_flight.saturating_sub(1);
         let Some(id) = task_id else {
             return;
@@ -1686,7 +1787,7 @@ impl TaskBus {
     }
 
     pub fn active_task_id(&self) -> Option<String> {
-        let guard = self.state.lock().expect("task bus mutex poisoned");
+        let guard = lock_unpoisoned(&self.state);
         guard
             .data
             .tasks
@@ -1697,7 +1798,7 @@ impl TaskBus {
     }
 
     pub fn active_task_ids(&self) -> Vec<String> {
-        let guard = self.state.lock().expect("task bus mutex poisoned");
+        let guard = lock_unpoisoned(&self.state);
         guard
             .data
             .tasks
@@ -1708,7 +1809,7 @@ impl TaskBus {
     }
 
     pub fn active_task_count(&self) -> usize {
-        let guard = self.state.lock().expect("task bus mutex poisoned");
+        let guard = lock_unpoisoned(&self.state);
         guard
             .data
             .tasks
@@ -1718,19 +1819,16 @@ impl TaskBus {
     }
 
     pub fn requires_explicit_task_id(&self) -> bool {
-        let guard = self.state.lock().expect("task bus mutex poisoned");
+        let guard = lock_unpoisoned(&self.state);
         active_tasks_require_explicit_id(&guard.data)
     }
 
     pub fn in_flight_calls(&self) -> usize {
-        self.state
-            .lock()
-            .expect("task bus mutex poisoned")
-            .total_in_flight
+        lock_unpoisoned(&self.state).total_in_flight
     }
 
     pub fn in_flight_calls_for_task(&self, task_id: &str) -> usize {
-        let guard = self.state.lock().expect("task bus mutex poisoned");
+        let guard = lock_unpoisoned(&self.state);
         guard
             .heartbeats
             .get(task_id)
@@ -1745,7 +1843,7 @@ pub struct AcceptanceGuard<'a> {
 }
 impl Drop for AcceptanceGuard<'_> {
     fn drop(&mut self) {
-        let mut guard = self.bus.state.lock().expect("task bus mutex poisoned");
+        let mut guard = lock_unpoisoned(&self.bus.state);
         if guard.data.tasks.iter().any(|t| t.task_id == self.id) {
             let heartbeat = guard.heartbeats.entry(self.id.clone()).or_default();
             heartbeat.acceptance_in_flight = 0;
@@ -2707,5 +2805,141 @@ mod tests {
         assert!(dir.path().join("c3.json").is_file());
         assert!(dir.path().join("d4.json").is_file());
         assert!(dir.path().join("e5.json").is_file());
+    }
+
+    #[test]
+    fn poisoned_locks_recover_without_panicking() {
+        let temp = tempdir().unwrap();
+        let bus = TaskBus::load(temp.path()).unwrap();
+        let first = bus.submit_task(sample_req("first", false)).unwrap();
+
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = bus.state.lock().unwrap();
+            panic!("poison task bus state");
+        }));
+        assert!(bus.state.is_poisoned());
+
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = bus.writer.lock().unwrap();
+            panic!("poison task bus writer");
+        }));
+        assert!(bus.writer.is_poisoned());
+
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = bus.redactor.write().unwrap();
+            panic!("poison task bus redactor");
+        }));
+        assert!(bus.redactor.is_poisoned());
+
+        assert_eq!(bus.active_task_ids(), vec![first.task_id.clone()]);
+        assert_eq!(bus.get_task(&first.task_id).unwrap().task.prompt, "first");
+        bus.set_redactor(Arc::new(Redactor::default()));
+        assert!(bus.claim_pending_task(Some(&first.task_id)).unwrap().is_some());
+        let done = bus
+            .report_task_done(
+                &first.task_id,
+                ReportSubmission {
+                    status: ReportStatus::Completed,
+                    summary: "recovered after poison".into(),
+                    changed_files: vec![],
+                    verification: None,
+                    blockers: vec![],
+                    questions: vec![],
+                    risk_points: vec![],
+                    acceptance_passed: None,
+                    symbol_summary: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(done.status, TaskStatus::Completed);
+
+        let second = bus.submit_task(sample_req("second", false)).unwrap();
+        assert_eq!(bus.latest_task().unwrap().task.task_id, second.task_id);
+    }
+
+    #[test]
+    fn terminal_persist_cache_reuses_redacted_bytes_and_invalidates_on_set_redactor() {
+        let temp = tempdir().unwrap();
+        let bus = TaskBus::load(temp.path()).unwrap();
+        let marker = "custom_marker_alpha_999999";
+
+        let mut req1 = sample_req("first task", false);
+        req1.constraints = vec![format!("keep {marker}")];
+        let first = bus.submit_task(req1).unwrap();
+        bus.report_task_done(
+            &first.task_id,
+            ReportSubmission {
+                status: ReportStatus::Completed,
+                summary: format!("done with {marker}"),
+                changed_files: vec![],
+                verification: None,
+                blockers: vec![],
+                questions: vec![],
+                risk_points: vec![],
+                acceptance_passed: None,
+                symbol_summary: None,
+            },
+        )
+        .unwrap();
+
+        let (cached_version_1, cached_bytes_1) = {
+            let state = lock_unpoisoned(&bus.state);
+            let meta = state
+                .persist_cache
+                .get(&first.task_id)
+                .expect("terminal task should be cached");
+            (meta.redactor_version, Arc::clone(&meta.encoded_json))
+        };
+        assert_eq!(cached_version_1, 1);
+
+        let second = bus.submit_task(sample_req("second task", false)).unwrap();
+        {
+            let state = lock_unpoisoned(&bus.state);
+            let meta = state
+                .persist_cache
+                .get(&first.task_id)
+                .expect("terminal task cache should survive subsequent persists");
+            assert_eq!(meta.redactor_version, cached_version_1);
+            assert!(Arc::ptr_eq(&meta.encoded_json, &cached_bytes_1));
+        }
+
+        let stored_before = fs::read_to_string(temp.path().join(TASKS_PATH)).unwrap();
+        assert!(stored_before.contains(marker));
+
+        bus.set_redactor(Arc::new(Redactor::default().with_exact_secret(marker)));
+        bus.report_task_done(
+            &second.task_id,
+            ReportSubmission {
+                status: ReportStatus::Completed,
+                summary: "second done".into(),
+                changed_files: vec![],
+                verification: None,
+                blockers: vec![],
+                questions: vec![],
+                risk_points: vec![],
+                acceptance_passed: None,
+                symbol_summary: None,
+            },
+        )
+        .unwrap();
+
+        let (cached_version_2, cached_bytes_2) = {
+            let state = lock_unpoisoned(&bus.state);
+            let meta = state
+                .persist_cache
+                .get(&first.task_id)
+                .expect("terminal task cache should be refreshed");
+            (meta.redactor_version, Arc::clone(&meta.encoded_json))
+        };
+        assert_eq!(cached_version_2, 2);
+        assert!(!Arc::ptr_eq(&cached_bytes_2, &cached_bytes_1));
+
+        let stored_after = fs::read_to_string(temp.path().join(TASKS_PATH)).unwrap();
+        assert!(!stored_after.contains(marker));
+
+        let reloaded = TaskBus::load(temp.path()).unwrap();
+        let first_reloaded = reloaded.get_task(&first.task_id).unwrap().task;
+        assert!(!first_reloaded.constraints[0].contains(marker));
+        assert!(!first_reloaded.report.as_ref().unwrap().summary.contains(marker));
     }
 }
