@@ -253,16 +253,15 @@ impl AgentTools {
                     let cmd_bg = check.command.clone();
                     let args_bg = check.args.clone();
                     tokio::task::spawn_blocking(move || {
-                        let context =
-                            crate::verification_cache::prepare_with_workspace_fingerprint(
-                                &root_bg,
-                                &cwd_rel,
-                                &cmd_bg,
-                                identity.preset_version,
-                                &identity.definition_fingerprint,
-                                &args_bg,
-                                Some(&fp),
-                            );
+                        let context = crate::verification_cache::prepare_with_workspace_fingerprint(
+                            &root_bg,
+                            &cwd_rel,
+                            &cmd_bg,
+                            identity.preset_version,
+                            &identity.definition_fingerprint,
+                            &args_bg,
+                            Some(&fp),
+                        );
                         let hit = context
                             .as_ref()
                             .and_then(crate::verification_cache::VerificationCacheContext::lookup);

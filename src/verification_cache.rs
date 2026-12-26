@@ -393,8 +393,7 @@ fn is_ignored_source_or_config(relative: &str) -> bool {
     };
     matches!(
         ext.to_ascii_lowercase().as_str(),
-        "rs"
-            | "ts"
+        "rs" | "ts"
             | "tsx"
             | "js"
             | "jsx"
@@ -762,7 +761,11 @@ mod tests {
         let root = temp.path().join("repo");
         fs::create_dir_all(root.join("src")).unwrap();
         fs::create_dir_all(root.join("logs")).unwrap();
-        fs::write(root.join(".gitignore"), "/src/generated.rs\n/logs/\n*.bin\n").unwrap();
+        fs::write(
+            root.join(".gitignore"),
+            "/src/generated.rs\n/logs/\n*.bin\n",
+        )
+        .unwrap();
         fs::write(root.join("src/generated.rs"), "pub fn ok() {}\n").unwrap();
         git_bytes(&root, &["init", "-q"]).unwrap();
         git_bytes(&root, &["add", ".gitignore"]).unwrap();
