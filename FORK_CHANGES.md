@@ -58,7 +58,8 @@
 - **共用註冊與測試對齊**：`src/lib.rs`、`src/tools/args.rs`、`src/tools/mod.rs`、`src/tools/tests.rs`、`tests/{core_tools,delegate_bus,enhancements,snapshot_v065}.rs`、`tests/http_smoke.py`。
 - **個人版專屬文件與手動編譯**：
   - `FORK_CHANGES.md` `[新增]`：本修改紀錄檔。
-  - `.github/workflows/build-windows.yml` `[新增]`：獨立的手動觸發 Windows 正式版編譯腳本（不改動原版 `release.yml` 或 `quality.yml`，避免日後合併上游衝突）。
+  - `.github/workflows/build-windows.yml` `[新增]`：獨立的手動觸發 Windows 正式版編譯腳本（不改動原版 `release.yml`，避免日後合併上游衝突）。
+  - `.github/workflows/quality.yml`：移除個人環境不使用的 `macos-latest` 雲端測試，僅保留 `windows-latest`、`ubuntu-latest` 與格式／相容性／依賴檢查，避免免費蘋果機台排隊造成誤判紅叉。
 
 ---
 
