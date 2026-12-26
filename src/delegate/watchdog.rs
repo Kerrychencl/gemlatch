@@ -1763,12 +1763,7 @@ fn delayed_page_receipt_observed(
             && (probe.last_reply_fingerprint != baseline.fingerprint
                 || probe.last_reply_len != baseline.last_len))
         || (probe.input_empty && probe.generating && !baseline.generating);
-    chat_url_bound
-        && has_new_turn_evidence
-        && probe
-            .last_user_task_id
-            .as_deref()
-            .is_none_or(|observed| observed == task_id)
+    chat_url_bound && has_new_turn_evidence && probe.last_user_task_id.as_deref() == Some(task_id)
 }
 
 #[cfg(any(test, windows, target_os = "macos", target_os = "linux"))]
@@ -3063,10 +3058,15 @@ mod tests {
         probe.last_user_task_id = Some("other".into());
         assert!(!check(&baseline, &probe, true));
 
-        // New generation confirms delivery, but pre-existing generation does not.
+        // Missing task_id must NEVER confirm delivery on a bound/reused chat tab
+        // (e.g. DOM flicker or unrelated reply length change on `-Mode continue`).
         probe.user_message_count = 0;
         probe.last_user_task_id = None;
         probe.generating = true;
+        assert!(!check(&baseline, &probe, true));
+
+        // New generation WITH matching task_id confirms delivery, but pre-existing generation does not.
+        probe.last_user_task_id = Some("t1".into());
         assert!(check(&baseline, &probe, true));
         let busy_baseline = ReplyBaseline {
             generating: true,

@@ -603,7 +603,60 @@ async fn security_sandbox_extra_read_roots_and_redact_before_match_output_spill(
         .collect();
     ws.write("src/bulk.txt", &bulk);
 
-    let spill_out = tools
+    // 4a. Sandbox mode must NOT emit an unreachable external spill file path.
+    let sandbox_spill_out = tools
+        .batch_search(
+            BatchSearchArgs {
+                queries: vec![
+                    q(BatchSearchKind::Text, "PAYMENT_LABEL"),
+                    BatchSearchQuery {
+                        kind: BatchSearchKind::Text,
+                        pattern: "bulk_spill_marker".into(),
+                        max_results: Some(120),
+                        ..Default::default()
+                    },
+                ],
+                max_bytes: Some(900),
+                spill: true,
+            },
+            CancellationToken::new(),
+        )
+        .await;
+
+    assert!(
+        !sandbox_spill_out.starts_with("[ERROR]"),
+        "{sandbox_spill_out}"
+    );
+    assert!(
+        sandbox_spill_out.len() <= 900,
+        "len={} out={sandbox_spill_out}",
+        sandbox_spill_out.len()
+    );
+    assert!(
+        sandbox_spill_out.contains("PAYMENT_LABEL"),
+        "{sandbox_spill_out}"
+    );
+    assert!(
+        sandbox_spill_out.contains("[REDACTED:STRIPE_KEY]"),
+        "{sandbox_spill_out}"
+    );
+    assert!(
+        !sandbox_spill_out.contains(&fake_stripe),
+        "{sandbox_spill_out}"
+    );
+    assert!(
+        !sandbox_spill_out.contains("Full redacted output saved: "),
+        "sandbox mode must not emit unreachable spill path: {sandbox_spill_out}"
+    );
+    assert!(
+        sandbox_spill_out.contains("spill files require unrestricted_fs"),
+        "{sandbox_spill_out}"
+    );
+
+    // 4b. Unrestricted mode writes the spill file on disk and redacts secrets BEFORE spill.
+    let unrestricted_tools =
+        AgentTools::new_with_options(ws.path(), &ws.allowlist, true, Vec::new()).unwrap();
+    let spill_out = unrestricted_tools
         .batch_search(
             BatchSearchArgs {
                 queries: vec![
