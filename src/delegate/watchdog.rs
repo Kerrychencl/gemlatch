@@ -1763,9 +1763,7 @@ fn delayed_page_receipt_observed(
             && (probe.last_reply_fingerprint != baseline.fingerprint
                 || probe.last_reply_len != baseline.last_len))
         || (probe.input_empty && probe.generating && !baseline.generating);
-    chat_url_bound
-        && has_new_turn_evidence
-        && probe.last_user_task_id.as_deref() == Some(task_id)
+    chat_url_bound && has_new_turn_evidence && probe.last_user_task_id.as_deref() == Some(task_id)
 }
 
 #[cfg(any(test, windows, target_os = "macos", target_os = "linux"))]

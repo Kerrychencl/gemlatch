@@ -623,15 +623,27 @@ async fn security_sandbox_extra_read_roots_and_redact_before_match_output_spill(
         )
         .await;
 
-    assert!(!sandbox_spill_out.starts_with("[ERROR]"), "{sandbox_spill_out}");
+    assert!(
+        !sandbox_spill_out.starts_with("[ERROR]"),
+        "{sandbox_spill_out}"
+    );
     assert!(
         sandbox_spill_out.len() <= 900,
         "len={} out={sandbox_spill_out}",
         sandbox_spill_out.len()
     );
-    assert!(sandbox_spill_out.contains("PAYMENT_LABEL"), "{sandbox_spill_out}");
-    assert!(sandbox_spill_out.contains("[REDACTED:STRIPE_KEY]"), "{sandbox_spill_out}");
-    assert!(!sandbox_spill_out.contains(&fake_stripe), "{sandbox_spill_out}");
+    assert!(
+        sandbox_spill_out.contains("PAYMENT_LABEL"),
+        "{sandbox_spill_out}"
+    );
+    assert!(
+        sandbox_spill_out.contains("[REDACTED:STRIPE_KEY]"),
+        "{sandbox_spill_out}"
+    );
+    assert!(
+        !sandbox_spill_out.contains(&fake_stripe),
+        "{sandbox_spill_out}"
+    );
     assert!(
         !sandbox_spill_out.contains("Full redacted output saved: "),
         "sandbox mode must not emit unreachable spill path: {sandbox_spill_out}"
